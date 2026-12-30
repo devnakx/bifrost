@@ -276,6 +276,56 @@ func TestBuildInputContentSummaryEncryptedOnlyReasoningReturnsPlaceholder(t *tes
 	assert.Equal(t, reasoningListPreviewPlaceholder, responsesLog.BuildInputContentSummary())
 }
 
+func TestTrimListPayloadPreviews(t *testing.T) {
+	chatText := "It is sunny."
+	reasoningSummary := "**Processing image reference**\n\nI need to check the view_image"
+
+	logs := []Log{
+		{
+			// chat 行：正文预览与 reasoning 字段都保留
+			Object: "chat.completion",
+			OutputMessageParsed: &schemas.ChatMessage{
+				Role:    schemas.ChatMessageRoleAssistant,
+				Content: &schemas.ChatMessageContent{ContentStr: &chatText},
+				ChatAssistantMessage: &schemas.ChatAssistantMessage{
+					Reasoning: &reasoningSummary,
+				},
+			},
+		},
+		{
+			// Image Edit 行：剥离 base64 图片，仅保留 prompt
+			Object:               "image_edit",
+			ImageEditInputParsed: &schemas.ImageEditInput{Images: []schemas.ImageInput{{Image: []byte("base64")}}, Prompt: "把背景换成海边"},
+		},
+		{
+			// realtime.turn 行保持完整
+			Object: "realtime.turn",
+			OutputMessageParsed: &schemas.ChatMessage{
+				Role:    schemas.ChatMessageRoleAssistant,
+				Content: &schemas.ChatMessageContent{ContentStr: &chatText},
+			},
+		},
+	}
+
+	trimListPayloadPreviews(logs)
+
+	// 行 0：chat 正文与 reasoning 都保留
+	require.NotNil(t, logs[0].OutputMessageParsed)
+	require.NotNil(t, logs[0].OutputMessageParsed.Content)
+	assert.Equal(t, chatText, *logs[0].OutputMessageParsed.Content.ContentStr)
+	require.NotNil(t, logs[0].OutputMessageParsed.ChatAssistantMessage)
+	require.NotNil(t, logs[0].OutputMessageParsed.Reasoning)
+	assert.Equal(t, reasoningSummary, *logs[0].OutputMessageParsed.Reasoning)
+
+	// 行 1：image edit 只留 prompt
+	require.NotNil(t, logs[1].ImageEditInputParsed)
+	assert.Nil(t, logs[1].ImageEditInputParsed.Images, "base64 图片应被剥离")
+	assert.Equal(t, "把背景换成海边", logs[1].ImageEditInputParsed.Prompt)
+
+	// 行 2：realtime 不动
+	assert.NotNil(t, logs[2].OutputMessageParsed, "realtime.turn 行不应被裁剪")
+}
+
 func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
 	system := "You are an agent."
 	toolResult := "25\nexit=0"

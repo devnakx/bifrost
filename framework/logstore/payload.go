@@ -896,6 +896,18 @@ func responsesReadableText(msg *schemas.ResponsesMessage) string {
 	return text
 }
 
+func lastResponsesMessageReasoningText(msg *schemas.ResponsesMessage) string {
+	if msg.ResponsesReasoning == nil {
+		return ""
+	}
+	for i := len(msg.ResponsesReasoning.Summary) - 1; i >= 0; i-- {
+		if text := strings.TrimSpace(msg.ResponsesReasoning.Summary[i].Text); text != "" {
+			return truncateRunes(text, maxListOutputPreviewRunes)
+		}
+	}
+	return ""
+}
+
 // hasChatToolActivity 判定 Chat 历史是否含有内容的工具结果，或带名称的 assistant 工具调用（含 custom tool）
 func hasChatToolActivity(msgs []schemas.ChatMessage) bool {
 	for i := range msgs {
@@ -1022,6 +1034,82 @@ func extractResponsesMessageText(msg *schemas.ResponsesMessage) string {
 		return lastText
 	}
 	return ""
+}
+
+// maxListOutputPreviewRunes 限制列表行助手输出预览长度，防止长答案撑大 /api/logs 响应体
+const maxListOutputPreviewRunes = 512
+
+// maxListInputPreviewChars caps each selected input-history preview message in the list projection
+// 口径为 SQLite length() 的字符数；占位文本禁止包含单引号等引号类字符（经 Sprintf 注入 SQL 字面量）
+const maxListInputPreviewChars = 4096
+
+// oversizedInputPreviewPlaceholder replaces an over-cap selected message body
+const oversizedInputPreviewPlaceholder = "[preview omitted: message too large]"
+
+// trimListPayloadPreviews 将列表行的完整 payload 替换为轻量预览：chat 输出仅保留
+// 最后一条 assistant 文本与 reasoning 摘要，Image Edit 输入仅保留 prompt
+// （剥离 base64 图片），供 UI 的 Message 列展示；realtime.turn 行保持完整
+// （日志表将其渲染为 Tool/User/Assistant 组合摘要，需要完整轮次上下文）。
+// responses_output 列表投影已收敛不再读出，Go 侧无需再裁剪；chat 与 image_edit
+// 的裁剪在 postgres 已于 SQL 侧完成，此处仅兜底 sqlite/clickhouse
+func trimListPayloadPreviews(logs []Log) {
+	for i := range logs {
+		if logs[i].Object == "realtime.turn" {
+			continue
+		}
+		// Image Edit 输入可能含 base64 图片，列表行只保留 prompt 预览
+		if edit := logs[i].ImageEditInputParsed; edit != nil {
+			logs[i].ImageEditInputParsed = nil
+			if edit.Prompt != "" {
+				logs[i].ImageEditInputParsed = &schemas.ImageEditInput{
+					Prompt: truncateRunes(edit.Prompt, maxListOutputPreviewRunes),
+				}
+			}
+		}
+		if msg := logs[i].OutputMessageParsed; msg != nil {
+			logs[i].OutputMessageParsed = nil
+			// Chat：保留正文预览与 reasoning 字段，剥离工具调用参数等大载荷
+			if text := truncateRunes(extractChatMessageText(msg), maxListOutputPreviewRunes); text != "" {
+				preview := &schemas.ChatMessage{
+					Role:    schemas.ChatMessageRoleAssistant,
+					Content: &schemas.ChatMessageContent{ContentStr: &text},
+				}
+				if reasoning := chatReasoningPreview(msg); reasoning != nil {
+					preview.ChatAssistantMessage = &schemas.ChatAssistantMessage{
+						Reasoning: reasoning,
+					}
+				}
+				logs[i].OutputMessageParsed = preview
+			}
+		}
+		// responses_output 列表投影已收敛不再读出，此处无需再裁剪；
+		// sqlite/clickhouse 的 chat output_message 预览与 image_edit prompt 裁剪保留兜底
+	}
+}
+
+// chatReasoningPreview 返回 Chat 输出消息的 reasoning 可读文本（reasoning 字段优先，
+// 回退 reasoning_details），无 reasoning 时返回 nil
+func chatReasoningPreview(msg *schemas.ChatMessage) *string {
+	if msg.ChatAssistantMessage == nil {
+		return nil
+	}
+	if msg.Reasoning != nil && *msg.Reasoning != "" {
+		text := truncateRunes(*msg.Reasoning, maxListOutputPreviewRunes)
+		return &text
+	}
+	parts := make([]string, 0, len(msg.ReasoningDetails))
+	for _, d := range msg.ReasoningDetails {
+		if d.Text != nil && *d.Text != "" {
+			parts = append(parts, *d.Text)
+		} else if d.Summary != nil && *d.Summary != "" {
+			parts = append(parts, *d.Summary)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	joined := truncateRunes(strings.Join(parts, "\n"), maxListOutputPreviewRunes)
+	return &joined
 }
 
 // attachmentStrippedPlaceholder replaces attachment payloads (base64 data,

@@ -1044,6 +1044,10 @@ func (s *RDBLogStore) applyGuardrailMatchFilter(baseQuery *gorm.DB, filters Sear
 // realtime `sess_…`) match no log id and stay top-level, as do self-referencing
 // rows — parent_request_id is client-settable, and a row that points at itself
 // would otherwise be unreachable from any view.
+//
+// SQLite 走物化 NOT IN 分支的原因与权衡：COUNT 路径与数据页路径复用同一谓词，
+// COUNT 受益于一次建集无需逐行相关子查询；数据页路径在窗口极大时物化成本随窗口行数增长，
+// 由 BenchmarkSearchLogsRootsOnly 的 5k/100k 两档护栏兜底，若 10 万行档 ns/op 或 allocs/op 劣化超 20% 则收窄为仅 COUNT 分支物化
 func (s *RDBLogStore) applyRootsOnlyFilter(baseQuery *gorm.DB, filters SearchFilters) *gorm.DB {
 	ctx := baseQuery.Statement.Context
 	if ctx == nil {
@@ -1547,7 +1551,12 @@ func (s *RDBLogStore) bulkUpdateCostPostgres(ctx context.Context, updates map[st
 
 // SearchLogs searches for logs in the database without calculating statistics.
 func (s *RDBLogStore) SearchLogs(ctx context.Context, filters SearchFilters, pagination PaginationOptions) (*SearchResult, error) {
-	return s.searchLogs(ctx, filters, pagination, s.listSelectColumns())
+	result, err := s.searchLogs(ctx, filters, pagination, s.listSelectColumns())
+	if err != nil || result == nil {
+		return result, err
+	}
+	trimListPayloadPreviews(result.Logs)
+	return result, nil
 }
 
 // SearchLogsForBilling searches with the billing projection.
@@ -1999,7 +2008,7 @@ func (s *RDBLogStore) GetSessionLogs(ctx context.Context, sessionID string, pagi
 		dataQuery := baseQuery.Session(&gorm.Session{}).
 			WithContext(gCtx).
 			Order(orderClause).
-			Select(s.listSelectColumns()).
+			Select(s.sessionSelectColumns()).
 			Limit(limit)
 		if pagination.Offset > 0 {
 			dataQuery = dataQuery.Offset(pagination.Offset)
@@ -2116,11 +2125,19 @@ func normalizeAggregateTimestamp(value any) string {
 }
 
 // listSelectColumns returns a SELECT clause for list queries that omits large
-// output/detail TEXT columns and uses SQL JSON functions to extract only the
-// last element from input_history and responses_input_history arrays.
+// detail TEXT columns and uses SQL JSON functions to extract only the last
+// element from input_history and responses_input_history arrays.
+//
+// Output columns: postgres extracts the preview in SQL via
+// bifrost_safe_output_message_preview / bifrost_safe_responses_output_preview
+// so the full blobs never leave the database; other dialects still select the
+// columns in full and trim in Go (trimListPayloadPreviews).
 //
 // Realtime turn rows are kept intact because the logs table renders them as a
 // combined Tool/User/Assistant summary and needs the full turn context.
+//
+// 选中的输入预览消息超过 maxListInputPreviewChars 字符时以保留原 role 的
+// 最小合法占位消息替代，详情接口 FindByID 不受影响仍返回全量
 //
 // Columns only the log detail sheet reads are left out: alias_model_family,
 // server_side_fallback_model, served_model, routing_engines_used,
@@ -2130,7 +2147,24 @@ func normalizeAggregateTimestamp(value any) string {
 // omitempty field, so a list row leaves the key out rather than reporting a
 // zero value. TestListProjectionLeavesOutDetailOnlyColumns pins the set.
 func (s *RDBLogStore) listSelectColumns() string {
-	baseCols := strings.Join([]string{
+	baseCols, inputHistoryExpr, outputMessageExpr, imageEditExpr := s.listSelectColumnsBase()
+	return baseCols + ", " + inputHistoryExpr + ", " + outputMessageExpr + ", " + imageEditExpr
+}
+
+// sessionSelectColumns 返回 session 端点（/api/logs/sessions/{id}）专用投影：
+// 在列表投影之上额外保留 responses_input_history 预览与 responses_output 裁剪，
+// 使会话视图的消息预览字段在列表收敛后仍完整下发，响应内容与收敛前一致
+func (s *RDBLogStore) sessionSelectColumns() string {
+	baseCols, inputHistoryExpr, outputMessageExpr, imageEditExpr := s.listSelectColumnsBase()
+	responsesInputExpr, responsesOutputExpr := s.responsesPreviewColumns()
+	return baseCols + ", " + inputHistoryExpr + ", " + responsesInputExpr + ", " +
+		outputMessageExpr + ", " + responsesOutputExpr + ", " + imageEditExpr
+}
+
+// listSelectColumnsBase 抽出列表/session 投影共享的基础部分：
+// 标量列 + chat 输入预览表达式 + chat 输出预览表达式 + image_edit prompt 裁剪
+func (s *RDBLogStore) listSelectColumnsBase() (baseCols, inputHistoryExpr, outputMessageExpr, imageEditExpr string) {
+	baseCols = strings.Join([]string{
 		// alias and complexity_tier stay: Warp's log search tool reports them.
 		"id", "parent_request_id", "timestamp", "object_type", "is_passthrough", "provider", "model", "alias",
 		"canonical_model_name",
@@ -2148,6 +2182,9 @@ func (s *RDBLogStore) listSelectColumns() string {
 		"project_id", "project_name",
 		"user_agent", "app", "client_ip",
 		"speech_input", "transcription_input", "image_generation_input",
+		// image_edit_input carries base64 images; trimListPayloadPreviews strips
+		// them down to the prompt before the list response is serialized.
+		"image_edit_input",
 		// error_details is intentionally excluded from the list select: for status=error
 		// rows it can carry the provider's full (unbounded) error payload, and 25+ such
 		// rows can push the /api/logs response past Cloud Run's 32MB body limit (500s).
@@ -2190,7 +2227,6 @@ func (s *RDBLogStore) listSelectColumns() string {
 	}
 	baseCols += ", " + guardrailErrorExpr
 
-	var inputHistoryExpr, responsesInputExpr, outputMessageExpr string
 	switch s.db.Dialector.Name() {
 	case "postgres":
 		// Postgres jsonb rejects malformed JSON (22P02), \u0000 escapes
@@ -2198,50 +2234,125 @@ func (s *RDBLogStore) listSelectColumns() string {
 		// would otherwise abort the whole list query. bifrost_safe_jsonb
 		// wraps the cast in an EXCEPTION block and returns the raw TEXT on
 		// any parse failure; see migrationAddSafeJsonbFunction.
-		inputHistoryExpr = `CASE
-			WHEN object_type = 'realtime.turn' THEN input_history
-			ELSE bifrost_safe_jsonb(input_history)
-			END AS input_history`
-		responsesInputExpr = `CASE
-			WHEN object_type = 'realtime.turn' THEN responses_input_history
-			ELSE bifrost_safe_jsonb(responses_input_history)
-			END AS responses_input_history`
-		outputMessageExpr = `CASE WHEN object_type = 'realtime.turn' THEN output_message ELSE NULL END AS output_message`
+		//
+		// 非 realtime.turn 行走 bifrost_safe_jsonb_preview：与 SQLite 分支同语义，
+		// 被选中的输入预览消息超 maxListInputPreviewChars（octet_length 字节口径
+		// 近似 SQLite length() 字符数）时以保留原 role 的占位替代
+		inputHistoryExpr = fmt.Sprintf(`CASE
+			WHEN object_type = 'realtime.turn' THEN bifrost_safe_jsonb(input_history)
+			ELSE bifrost_safe_jsonb_preview(input_history, %d) END AS input_history`,
+			maxListInputPreviewChars)
 	case "clickhouse":
 		// ClickHouse: extract the last message from JSON array histories while
 		// keeping realtime turns and non-array or invalid payloads untouched.
+		// postgres/sqlite 在 SQL 侧取输入预览，Go 侧 trimListPayloadPreviews
+		// 不碰 InputHistory，因此 ClickHouse 也在 SQL 侧截为末条以收敛列表载荷
 		inputHistoryExpr = `CASE
 			WHEN object_type = 'realtime.turn' THEN input_history
 			WHEN isValidJSON(input_history) AND JSONType(input_history) = 'Array' AND JSONLength(input_history) > 0
 			THEN concat('[', JSONExtractRaw(input_history, -1), ']')
 			ELSE input_history END AS input_history`
+	default: // sqlite
+		// 预览优先取最后一条 user/assistant 条目：末条是工具输出且本次请求无
+		// assistant 文本时，UI 仍能回退到人类消息；找不到人类条目时回退末条；
+		// 被选中消息超 maxListInputPreviewChars 字符时以保留原 role 的占位替代，
+		// 占位文本不含引号类字符可安全经 Sprintf 注入 SQL 字面量
+		inputHistoryExpr = fmt.Sprintf(`CASE
+WHEN object_type = 'realtime.turn' THEN input_history
+WHEN input_history IS NOT NULL AND input_history != '' AND input_history != '[]'
+     AND json_valid(input_history) = 1
+     AND json_type(input_history) = 'array'
+     AND json_array_length(input_history) > 0
+THEN coalesce(
+    (SELECT CASE WHEN length(value) <= %d THEN json_array(value)
+                 ELSE json_array(json_object('role', json_extract(value, '$.role'),
+                                             'content', '%s')) END
+     FROM json_each(input_history)
+     WHERE json_extract(value, '$.role') IN ('user', 'assistant')
+     ORDER BY CAST(key AS INTEGER) DESC LIMIT 1),
+    (SELECT CASE WHEN length(value) <= %d THEN json_array(value)
+                 ELSE json_array(json_object('role', json_extract(value, '$.role'),
+                                             'content', '%s')) END
+     FROM json_each(input_history)
+     ORDER BY CAST(key AS INTEGER) DESC LIMIT 1))
+ELSE input_history END AS input_history`,
+			maxListInputPreviewChars, oversizedInputPreviewPlaceholder,
+			maxListInputPreviewChars, oversizedInputPreviewPlaceholder)
+	}
+
+	// 输出列：postgres 在 DB 内经裁剪函数取预览（消除全量读出）；
+	// realtime.turn 行走 bifrost_safe_jsonb 保持完整轮次--单元素轮次内容不变，
+	// 多元素轮次截为末条；其余方言裸读全列，由 Go 侧裁剪兑底
+	switch s.db.Dialector.Name() {
+	case "postgres":
+		outputMessageExpr = fmt.Sprintf(`CASE
+			WHEN object_type = 'realtime.turn' THEN bifrost_safe_jsonb(output_message)
+			ELSE bifrost_safe_output_message_preview(output_message, %d) END AS output_message`,
+			maxListOutputPreviewRunes)
+		// image_edit_input 含 base64 图片，SQL 侧只取 prompt 标量字段；
+		// 空串/NULL（普通 chat 行）直接透传原值，bifrost_safe_jsonb 对空串返回空串，
+		// 直接 ::jsonb 强转会抛 22P02；以合法 JSON 注入原列名，AfterFind 反序列化后仅含 Prompt
+		imageEditExpr = `CASE WHEN image_edit_input IS NULL OR image_edit_input = '' THEN image_edit_input
+			ELSE jsonb_build_object('prompt', (bifrost_safe_jsonb(image_edit_input)::jsonb ->> 'prompt'))::text END AS image_edit_input`
+	default:
+		outputMessageExpr = "output_message"
+		imageEditExpr = "image_edit_input"
+	}
+	return
+}
+
+// responsesPreviewColumns 返回 responses 路径两个重字段的表达式：
+// responses_input_history 预览与 responses_output 裁剪。列表投影已收敛不下发这两个
+// 字段，仅 session 投影（sessionSelectColumns）继续使用
+func (s *RDBLogStore) responsesPreviewColumns() (responsesInputExpr, responsesOutputExpr string) {
+	switch s.db.Dialector.Name() {
+	case "postgres":
+		responsesInputExpr = fmt.Sprintf(`CASE
+			WHEN object_type = 'realtime.turn' THEN bifrost_safe_jsonb(responses_input_history)
+			ELSE bifrost_safe_jsonb_preview(responses_input_history, %d) END AS responses_input_history`,
+			maxListInputPreviewChars)
+		responsesOutputExpr = fmt.Sprintf(`CASE
+			WHEN object_type = 'realtime.turn' THEN bifrost_safe_jsonb(responses_output)
+			ELSE bifrost_safe_responses_output_preview(responses_output, %d) END AS responses_output`,
+			maxListOutputPreviewRunes)
+	case "clickhouse":
+		// ClickHouse: extract the last message from JSON array histories while
+		// keeping realtime turns and non-array or invalid payloads untouched.
+		// 与 listSelectColumnsBase 的 ClickHouse 分支同语义，保持列表/session 一致
 		responsesInputExpr = `CASE
 			WHEN object_type = 'realtime.turn' THEN responses_input_history
 			WHEN isValidJSON(responses_input_history) AND JSONType(responses_input_history) = 'Array' AND JSONLength(responses_input_history) > 0
 			THEN concat('[', JSONExtractRaw(responses_input_history, -1), ']')
 			ELSE responses_input_history END AS responses_input_history`
-		outputMessageExpr = `CASE WHEN object_type = 'realtime.turn' THEN output_message ELSE NULL END AS output_message`
+		responsesOutputExpr = `responses_output AS responses_output`
 	default: // sqlite
-		inputHistoryExpr = `CASE
-			WHEN object_type = 'realtime.turn' THEN input_history
-			WHEN input_history IS NOT NULL AND input_history != '' AND input_history != '[]'
-			     AND json_valid(input_history) = 1
-			     AND json_type(input_history) = 'array'
-			     AND json_array_length(input_history) > 0
-			THEN json_array(json_extract(input_history, '$[' || (json_array_length(input_history) - 1) || ']'))
-			ELSE input_history END AS input_history`
-		responsesInputExpr = `CASE
-			WHEN object_type = 'realtime.turn' THEN responses_input_history
-			WHEN responses_input_history IS NOT NULL AND responses_input_history != '' AND responses_input_history != '[]'
-			     AND json_valid(responses_input_history) = 1
-			     AND json_type(responses_input_history) = 'array'
-			     AND json_array_length(responses_input_history) > 0
-			THEN json_array(json_extract(responses_input_history, '$[' || (json_array_length(responses_input_history) - 1) || ']'))
-			ELSE responses_input_history END AS responses_input_history`
-		outputMessageExpr = `CASE WHEN object_type = 'realtime.turn' THEN output_message ELSE NULL END AS output_message`
+		// 预览优先取最后一条 user/assistant 条目，超限时以保留原 role 的占位替代
+		responsesInputExpr = fmt.Sprintf(`CASE
+WHEN object_type = 'realtime.turn' THEN responses_input_history
+WHEN responses_input_history IS NOT NULL AND responses_input_history != '' AND responses_input_history != '[]'
+     AND json_valid(responses_input_history) = 1
+     AND json_type(responses_input_history) = 'array'
+     AND json_array_length(responses_input_history) > 0
+THEN coalesce(
+    (SELECT CASE WHEN length(value) <= %d THEN json_array(value)
+                 ELSE json_array(json_object('type', 'message', 'role', json_extract(value, '$.role'),
+                                             'content', '%s')) END
+     FROM json_each(responses_input_history)
+     WHERE ifnull(json_extract(value, '$.type'), 'message') = 'message'
+       AND json_extract(value, '$.role') IN ('user', 'assistant')
+     ORDER BY CAST(key AS INTEGER) DESC LIMIT 1),
+    (SELECT CASE WHEN length(value) <= %d THEN json_array(value)
+                 ELSE json_array(json_object('type', 'message', 'role', json_extract(value, '$.role'),
+                                             'content', '%s')) END
+     FROM json_each(responses_input_history)
+     WHERE ifnull(json_extract(value, '$.type'), 'message') = 'message'
+     ORDER BY CAST(key AS INTEGER) DESC LIMIT 1))
+ELSE responses_input_history END AS responses_input_history`,
+			maxListInputPreviewChars, oversizedInputPreviewPlaceholder,
+			maxListInputPreviewChars, oversizedInputPreviewPlaceholder)
+		responsesOutputExpr = "responses_output AS responses_output"
 	}
-
-	return baseCols + ", " + inputHistoryExpr + ", " + responsesInputExpr + ", " + outputMessageExpr
+	return
 }
 
 // billingPayloadColumns are the payload columns cost recomputation reads to recover a
