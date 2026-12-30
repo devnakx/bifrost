@@ -10,14 +10,25 @@ type QueryState = { data?: Partial<LogEntry>; isLoading?: boolean; isFetching?: 
 let queryState: QueryState = {};
 const queryOptions: Array<Record<string, unknown>> = [];
 const refetch = vi.fn();
+const dispatch = vi.fn();
+const fetchNextPage = vi.fn();
+const invalidateTags = vi.fn();
 
 vi.mock("@/lib/store/apis/logsApi", () => ({
+	logsApi: { util: { invalidateTags } },
 	useGetLogByIdQuery: (_arg: unknown, options: Record<string, unknown>) => {
 		queryOptions.push(options);
 		return { isLoading: false, isFetching: false, isError: false, refetch, ...queryState };
 	},
+	useGetLogMessagesInfiniteQuery: () => ({
+		data: { pages: [] },
+		fetchNextPage,
+		hasNextPage: false,
+		isFetchingNextPage: false,
+	}),
 }));
 vi.mock("@/lib/store/apis/promptsApi", () => ({ useGetPromptQuery: () => ({ data: undefined }) }));
+vi.mock("@/lib/store/hooks", () => ({ useAppDispatch: () => dispatch }));
 vi.mock("@/hooks/useSheetNavigation", () => ({ useSheetNavigation: () => ({ prev: [], next: [] }) }));
 vi.mock("@/components/sheetNavigationButtons", () => ({ SheetNavigationButtons: () => null }));
 vi.mock("./logDetailView", () => ({ LogDetailView: () => <div data-testid="detail" /> }));
@@ -25,6 +36,7 @@ vi.mock("@/components/ui/sheet", () => ({
 	Sheet: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 	SheetContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 	SheetTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+	SheetDescription: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
 const { LogDetailSheet } = await import("./logDetailsSheet");

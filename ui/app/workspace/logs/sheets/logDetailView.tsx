@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeEditor } from "@/components/ui/codeEditor";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
 	DropdownMenu,
 	DropdownMenuCheckboxItem,
@@ -23,7 +24,6 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdownMenu";
 import { DottedSeparator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -53,6 +53,7 @@ import { useGetLogsQuery, useGetProvidersQuery } from "@/lib/store";
 import { COMPLEXITY_MECHANISM_LABELS } from "@/lib/types/modelRouters";
 import {
 	BatchRequestCounts,
+	ChatMessage,
 	ContentBlock,
 	InputCostDetails,
 	LLMUsage,
@@ -61,6 +62,7 @@ import {
 	ResponsesMessage,
 } from "@/lib/types/logs";
 import { cn } from "@/lib/utils";
+import { useGetLogRawQuery, useLazyGetLogMessagesPageQuery, useLazyGetLogRawQuery } from "@/lib/store/apis/logsApi";
 import { LOG_LEVEL_BADGE_CLASSES, meetsMinLogLevel, type LogLevel } from "@/lib/utils/logLevel";
 import { downloadAsJson } from "@/lib/utils/browser-download";
 import {
@@ -77,7 +79,7 @@ import "@enterprise/lib/registrations/logs";
 import { Link } from "@tanstack/react-router";
 import { addMilliseconds, format } from "date-fns";
 import { AlertCircle, ChevronDown, Clipboard, Copy, Download, Loader2, MoreVertical, Trash2, Wrench, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { parseAsBoolean, parseAsString, useQueryState } from "nuqs";
 import { toast } from "sonner";
 import BlockHeader from "../views/blockHeader";
@@ -132,6 +134,12 @@ import {
 } from "../views/responsesItemRow";
 import { dateFnsLocale } from "@/lib/i18n/dateLocale";
 import { pollWhileVisible } from "@/lib/store/polling";
+
+// 兼容旧导入路径：MessageRole 已收敛到 responsesItemRow，旧调用方仍从本模块导入
+export type { MessageRole } from "../views/responsesItemRow";
+
+// 分页消息归一化类型：chat 与 responses 共用同一滚动容器
+type PaginatedMessage = ChatMessage | ResponsesMessage;
 
 // Full-precision cost for the detail view; per-request costs are often < $0.01,
 // where formatCost's 2-4 dp rounding would hide the value.
@@ -366,8 +374,6 @@ const getCostDetailsTooltip = <T extends InputCostDetails | OutputCostDetails>(
 	return set.map(([key, label]) => `${i18n.t(label, { ns: "observability" })}: ${formatCostPrecise(details[key] as number)}`).join("\n");
 };
 
-// Helper to detect passthrough operations
-
 // Helper to detect batch operations (they carry no messages or tool declarations)
 const isBatchOperation = (object: string) => object.startsWith("batch_");
 
@@ -397,6 +403,20 @@ const batchStatusBadgeStyles: Record<string, string> = {
 };
 const batchStatusBadgeDefault = "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200";
 
+// 后端 roles 过滤把 developer 归为 system；chat 形态消息在过滤匹配时同样归一，展示标签保持原样
+export const normalizeChatRoleForFilter = (role: string): MessageRole => (role === "developer" ? "system" : (role as MessageRole));
+
+// 角色过滤菜单的草稿态纯逻辑：勾选只改本地草稿，点 Apply 才提交到 visibleRoles，避免每次勾选都触发 refetch
+export const toggleRoleInDraft = (prev: Set<MessageRole>, role: MessageRole, checked: boolean): Set<MessageRole> => {
+	const next = new Set(prev);
+	if (checked) next.add(role);
+	else next.delete(role);
+	return next;
+};
+
+// 草稿与已提交是否一致：大小与成员双向比较，决定 Apply 是否可用
+export const isRoleDraftDirty = (draft: Set<MessageRole>, committed: Set<MessageRole>): boolean =>
+	draft.size !== committed.size || [...draft].some((role) => !committed.has(role));
 // Decision logs store the state as the user message and the answers as the
 // assistant message; label them by what they actually are.
 const decisionRoleLabel = (requestType: string | undefined, role: MessageRole): string | undefined => {
@@ -637,13 +657,21 @@ function EmbeddingJsonBox({ title, value }: { title: string; value: unknown }) {
 interface LogDetailViewProps {
 	log: LogEntry | null;
 	resolvedSelectedPromptName?: string; // Current prompt name from prompt-repo when `selected_prompt_id` is set; falls back to stored log name
-	loading?: boolean;
+	loading?: boolean; // 已废弃的全屏门控，仅为向后兼容保留；新代码请用 isMetaDataLoading
+	// isMetaDataLoading 与 loading 分工：loading 控制旧版整屏 spinner（现已移除），isMetaDataLoading 仅驱动差异字段区块的骨架屏，避免双 loading 反模式
+	isMetaDataLoading?: boolean;
 	handleDelete?: (log: LogEntry) => void;
 	canReveal?: boolean;
 	onClose?: () => void;
 	headerAction?: ReactNode;
 	onFilterByParentRequestId?: (parentRequestId: string) => void;
+	paginatedMessages?: unknown[];
+	hasMoreMessages?: boolean;
+	isFetchingMoreMessages?: boolean;
+	onLoadMore?: () => void;
 	onFilterBySessionId?: (sessionId: string) => void;
+	visibleRoles?: Set<MessageRole>;
+	setVisibleRoles?: React.Dispatch<React.SetStateAction<Set<MessageRole>>>;
 	onOpenLog?: (logId: string) => void;
 	/**
 	 * "embedded" renders inside another surface (the agent trace tree): no sticky sheet header or sheet padding,
@@ -710,35 +738,37 @@ export function LogDetailView({
 	log,
 	resolvedSelectedPromptName,
 	loading = false,
+	isMetaDataLoading,
 	handleDelete,
 	canReveal = false,
 	onClose,
 	headerAction,
 	onFilterByParentRequestId,
+	paginatedMessages,
+	hasMoreMessages,
+	isFetchingMoreMessages,
+	onLoadMore,
 	onFilterBySessionId,
+	visibleRoles: visibleRolesProp,
+	setVisibleRoles: setVisibleRolesProp,
 	onOpenLog,
 	variant = "sheet",
 }: LogDetailViewProps) {
+	// 字段级加载态：isMetaDataLoading 优先，缺省时回退至 loading 以兼容旧调用，避免双 loading 反模式
+	const isDetailMetaLoading = isMetaDataLoading ?? loading;
 	const embedded = variant === "embedded";
+	// 未受控时（嵌入 agent trace 等）沿用用户偏好的角色过滤，受控时由父级主导
+	const [preferredVisibleRoles, setPreferredVisibleRoles] = useMessageRoleFilterPreference();
+	const visibleRoles = visibleRolesProp ?? preferredVisibleRoles;
+	const setVisibleRoles = setVisibleRolesProp ?? setPreferredVisibleRoles;
 	const { t } = useTranslation("observability");
 	const { copy: copyBody } = useCopyToClipboard({
 		successMessage: t("logs.detail.copyRequestBodySuccess"),
 		errorMessage: t("logs.detail.copyRequestBodyFailed"),
 	});
 	const [showRevealedValues, setShowRevealedValues] = useState(false);
-	const revealMapping = log?.redaction_mapping;
-	const revealAvailable = canReveal && hasRedactionMappingEntries(revealMapping);
-	const revealEnabled = revealAvailable && showRevealedValues;
-	const activeInputRevealMapping = revealEnabled ? revealMapping?.input : undefined;
-	const activeOutputRevealMapping = revealEnabled ? revealMapping?.output : undefined;
-
-	useEffect(() => {
-		setShowRevealedValues(false);
-	}, [log?.id, revealAvailable]);
-
-	const allRoles = MESSAGE_ROLES;
-	// Kept in localStorage so a filter such as "reasoning only" survives reloads and new sessions.
-	const [visibleRoles, setVisibleRoles] = useMessageRoleFilterPreference();
+	// 角色过滤菜单草稿：勾选只改本地 draft，Apply 才提交到 visibleRoles；打开菜单时从已提交重置，打开期间的外部更新不覆盖进行中的草稿
+	const [draftRoles, setDraftRoles] = useState<Set<MessageRole>>(visibleRoles);
 	// Kept in the URL so the open section and active tab survive switching logs, which remounts this view.
 	const [urlMoreDetailsOpen, setUrlMoreDetailsOpen] = useQueryState(
 		"log_more",
@@ -751,6 +781,29 @@ export function LogDetailView({
 	const setMoreDetailsOpen = embedded ? setLocalMoreDetailsOpen : setUrlMoreDetailsOpen;
 	const tabParam = embedded ? localTabParam : urlTabParam;
 	const setTabParam = embedded ? setLocalTabParam : setUrlTabParam;
+	// raw 懒加载：仅当切到 raw tab 时按 log.id 拉取，currentData 防止切日志时闪现上一条的原始内容
+	const { currentData: rawData, isFetching: isRawFetching } = useGetLogRawQuery(log?.id ?? "", {
+		skip: !log?.id || tabParam !== "raw",
+	});
+	const [triggerRaw] = useLazyGetLogRawQuery();
+	const [triggerMessagesPage] = useLazyGetLogMessagesPageQuery();
+	// 有效 redaction mapping 优先来自 raw 端点
+	const effectiveRedactionMapping = rawData?.redaction_mapping ?? log?.redaction_mapping;
+	const revealMapping = effectiveRedactionMapping;
+	const revealAvailable = canReveal && hasRedactionMappingEntries(revealMapping);
+	const revealEnabled = revealAvailable && showRevealedValues;
+	const activeInputRevealMapping = revealEnabled ? revealMapping?.input : undefined;
+	const activeOutputRevealMapping = revealEnabled ? revealMapping?.output : undefined;
+	// 分页消息：当 paginatedMessages 有数据时优先展示（responses/chat 统一归一化）
+	const hasPaginatedMessages = Array.isArray(paginatedMessages) && paginatedMessages.length > 0;
+	// 导出沿用当前角色过滤：全选 5 个 = 全量（省略 roles），其余透传 CSV；order 与列表一致走 desc
+	const exportRoles = useMemo(() => (visibleRoles.size === 5 ? undefined : [...visibleRoles]), [visibleRoles]);
+
+	useEffect(() => {
+		setShowRevealedValues(false);
+	}, [log?.id, revealAvailable]);
+
+	const allRoles = MESSAGE_ROLES;
 
 	const handleToggleReveal = (checked: boolean) => {
 		setShowRevealedValues(checked && revealAvailable);
@@ -933,15 +986,17 @@ export function LogDetailView({
 	}
 
 	const audioFormat = (log.params as any)?.audio?.format || (log.params as any)?.extra_params?.audio?.format || undefined;
-	const rawRequest = applyRedactionMapping(log.raw_request, activeInputRevealMapping);
-	const rawResponse = applyRedactionMapping(log.raw_response, activeOutputRevealMapping);
+	const effectiveRawRequest = rawData?.raw_request ?? log.raw_request;
+	const effectiveRawResponse = rawData?.raw_response ?? log.raw_response;
+	const rawRequest = applyRedactionMapping(effectiveRawRequest, activeInputRevealMapping);
+	const rawResponse = applyRedactionMapping(effectiveRawResponse, activeOutputRevealMapping);
 	// An error whose message the provider parser could not extract still carries the provider's
 	// body on the error's raw response (and on the raw_response column when raw-response
 	// persistence is on), so fall back to that instead of showing nothing.
 	const errorMessageFallback = (() => {
 		if (log.error_details?.error.message) return null;
 		const fromErrorDetails = extractProviderErrorMessage(log.error_details?.extra_fields?.raw_response);
-		const text = fromErrorDetails ?? (log.status === "error" ? extractProviderErrorMessage(log.raw_response) : null);
+		const text = fromErrorDetails ?? (log.status === "error" ? extractProviderErrorMessage(effectiveRawResponse) : null);
 		return text ? applyRedactionMapping(text, activeOutputRevealMapping) : null;
 	})();
 	const displayErrorMessage = log.error_details?.error.message || errorMessageFallback;
@@ -980,13 +1035,39 @@ export function LogDetailView({
 	].filter((t): t is string => Boolean(t));
 	const defaultTab = showBatchDetailsTab ? "details" : showTabs && !isBatch ? "messages" : showTabs ? "routing" : "plugins";
 	const activeTab = tabParam && availableTabs.includes(tabParam) ? tabParam : defaultTab;
+	// 失败原因置顶渲染：消息再多也无需滚动到底部才能看到错误信息
+	const errorBlock = isDetailMetaLoading ? (
+		log.status === "error" ? (
+			<div data-testid="logdetails-error-skeleton" className="space-y-2 rounded-sm border p-4">
+				<Skeleton className="h-4 w-24" />
+				<Skeleton className="h-12 w-full" />
+			</div>
+		) : null
+	) : displayErrorMessage || log.error_details?.error?.error != null || log.status === "error" ? (
+		<LogErrorCard
+			message={
+				displayErrorMessage ??
+				(log.content_hidden
+					? statusCode
+						? t("logs.detail.errorNotStoredWithStatus", { statusCode })
+						: t("logs.detail.errorNotStored")
+					: statusCode
+						? t("logs.detail.providerErrorNoMessageWithStatus", { statusCode })
+						: t("logs.detail.providerErrorNoMessage"))
+			}
+			copyText={displayErrorMessage}
+			details={
+				log.error_details?.error?.error != null
+					? typeof log.error_details.error.error === "string"
+						? log.error_details.error.error
+						: JSON.stringify(log.error_details.error.error, null, 2)
+					: null
+			}
+		/>
+	) : null;
 
-	return loading ? (
-		<div className="flex h-full items-center justify-center">
-			<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
-		</div>
-	) : (
-		<>
+	return (
+		<div data-testid="logdetails-content" data-loading={isDetailMetaLoading ? "true" : "false"}>
 			{/* Breadcrumb header with actions */}
 			<div
 				className={cn(
@@ -1016,7 +1097,7 @@ export function LogDetailView({
 						<AlertDialog>
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
-									<Button variant="ghost" className="size-7" type="button" data-testid="logdetails-actions-button">
+									<Button variant="ghost" className="size-8" type="button" data-testid="logdetails-actions-button">
 										<MoreVertical className="h-3 w-3" />
 									</Button>
 								</DropdownMenuTrigger>
@@ -1028,7 +1109,63 @@ export function LogDetailView({
 										</DropdownMenuItem>
 									)}
 									<DropdownMenuItem
-										onClick={() => downloadAsJson(log, `log-${log.id ?? "export"}.json`)}
+										onClick={async () => {
+											try {
+												let raw = rawData;
+												if (!raw && log?.id) {
+													try {
+														raw = await triggerRaw(log.id).unwrap();
+													} catch {}
+												}
+												let allMessages: unknown[] = Array.isArray(paginatedMessages) ? [...paginatedMessages] : [];
+												if (log?.id) {
+													const needFetch = hasMoreMessages || allMessages.length === 0;
+													if (needFetch) {
+														let offset = allMessages.length;
+														let hasMore = hasMoreMessages ?? true;
+														if (allMessages.length === 0) {
+															hasMore = true;
+															offset = 0;
+														}
+														while (hasMore) {
+															try {
+																const page = await triggerMessagesPage({
+																	id: log.id,
+																	offset,
+																	limit: 100,
+																	roles: exportRoles,
+																	order: "desc",
+																}).unwrap();
+																const msgs: unknown[] = page.messages ?? [];
+																if (allMessages.length === 0 && offset === 0) {
+																	allMessages = msgs;
+																} else {
+																	allMessages = [...allMessages, ...msgs];
+																}
+																hasMore = Boolean(page.has_more);
+																if (!msgs.length) break;
+																offset += msgs.length;
+																if (!hasMore) break;
+															} catch {
+																break;
+															}
+														}
+													}
+												}
+												const merged: Record<string, unknown> & { messages?: unknown[] } = {
+													...log,
+													raw_request: raw?.raw_request ?? log.raw_request,
+													raw_response: raw?.raw_response ?? log.raw_response,
+													redaction_mapping: raw?.redaction_mapping ?? log.redaction_mapping,
+												};
+												if (allMessages.length > 0) {
+													merged.messages = allMessages;
+												}
+												downloadAsJson(merged, `log-${log.id ?? "export"}.json`);
+											} catch {
+												toast.error(t("logs.detail.exportFailed"));
+											}
+										}}
 										data-testid="logdetails-export-log-button"
 									>
 										<Download className="h-4 w-4" />
@@ -1070,7 +1207,7 @@ export function LogDetailView({
 					{onClose ? (
 						<Button
 							variant="ghost"
-							className="size-7"
+							className="size-8"
 							type="button"
 							onClick={onClose}
 							data-testid="logdetails-close-button"
@@ -1084,6 +1221,7 @@ export function LogDetailView({
 				</div>
 			</div>
 			<div className={cn("flex flex-col gap-4", !embedded && "px-4 pb-4 md:px-8 md:pb-8")}>
+				{errorBlock}
 				{fallbackChain && <FallbackChainBanner chain={fallbackChain} currentId={log.id} onOpenLog={onOpenLog} />}
 				<div className="border-border rounded-sm border">
 					<div className="flex items-start justify-between gap-6 px-5 pt-5 pb-4">
@@ -1431,8 +1569,13 @@ export function LogDetailView({
 									}
 								/>
 							</div>
-							{log.overhead_breakdown && log.overhead_breakdown.length > 0 ? (
-								<OverheadBreakdown buckets={log.overhead_breakdown} overheadMs={log.overhead_latency} />
+							{isDetailMetaLoading ? (
+								<div data-testid="logdetails-meta-skeleton" className="space-y-2">
+									<Skeleton className="h-4 w-32" />
+									<Skeleton className="h-12 w-full" />
+								</div>
+							) : log.overhead_breakdown?.length ? (
+								<OverheadBreakdown buckets={log.overhead_breakdown!} overheadMs={log.overhead_latency} />
 							) : null}
 						</div>
 						<DottedSeparator />
@@ -1441,6 +1584,7 @@ export function LogDetailView({
 							<div className="grid w-full grid-cols-1 items-start justify-between gap-4 md:grid-cols-3">
 								{" "}
 								<LogEntryDetailsView
+									data-testid="logdetails-provider"
 									className="w-full"
 									label={t("labels.provider")}
 									value={
@@ -1450,7 +1594,9 @@ export function LogDetailView({
 										</Badge>
 									}
 								/>
-								{!isContainer && <LogEntryDetailsView className="w-full" label={t("labels.model")} value={log.model} />}
+								{!isContainer && (
+									<LogEntryDetailsView data-testid="logdetails-model" className="w-full" label={t("labels.model")} value={log.model} />
+								)}
 								{!isContainer && log.alias && <LogEntryDetailsView className="w-full" label={t("logs.detail.alias")} value={log.alias} />}
 								{!isContainer && log.canonical_model_name && (
 									<LogEntryDetailsView className="w-full" label={t("logs.detail.canonicalModel")} value={log.canonical_model_name} />
@@ -1481,7 +1627,8 @@ export function LogDetailView({
 														alt={detectedAppLabel}
 														width={20}
 														height={20}
-														loading="lazy"
+														loading="eager"
+														fetchPriority="high"
 														decoding="async"
 													/>
 												) : null}
@@ -1503,6 +1650,7 @@ export function LogDetailView({
 									/>
 								)}
 								<LogEntryDetailsView
+									data-testid="logdetails-type"
 									className="w-full"
 									label={t("labels.type")}
 									value={
@@ -1964,11 +2112,17 @@ export function LogDetailView({
 										.map(([key, value]) => <LogEntryDetailsView key={key} className="w-full" label={key} value={value} />)}
 							</div>
 						</div>
-						{log.status === "success" && !isContainer && !isPassthrough && (
+						{(log.status === "success" || log.token_usage != null || log.cost != null) && !isContainer && !isPassthrough && (
 							<>
 								<DottedSeparator />
 								<div className="space-y-4">
-									<BlockHeader title={t("labels.tokens")} />
+									<BlockHeader
+										title={
+											log.token_usage?.estimation?.prompt || log.token_usage?.estimation?.completion
+												? t("logs.detail.tokensEstimated")
+												: t("labels.tokens")
+										}
+									/>
 									<div className="grid w-full grid-cols-1 items-center justify-between gap-4 md:grid-cols-3">
 										<LogEntryDetailsView
 											className="w-full"
@@ -2010,8 +2164,8 @@ export function LogDetailView({
 											/>
 										)}
 										{/* An async job settles onto a child row, so the request that started it
-									    has no cost of its own. Without this the detail view of a video
-									    generation reads as free while the list beside it shows the spend. */}
+has no cost of its own. Without this the detail view of a video
+generation reads as free while the list beside it shows the spend. */}
 										{log.cost == null && (log.children_cost ?? 0) > 0 && (
 											<LogEntryDetailsView className="w-full" label={t("logs.settledCost")} value={formatCostPrecise(log.children_cost)} />
 										)}
@@ -2632,7 +2786,12 @@ export function LogDetailView({
 							)}
 					</div>
 				</details>
-				<Tabs key={log.id} value={activeTab} onValueChange={setTabParam} className="gap-2">
+				<Tabs
+					key={log.id}
+					value={activeTab}
+					className="gap-2"
+					onValueChange={(v) => setTabParam(v)}
+				>
 					<TabsList className="bg-muted/60 h-10 w-fit">
 						{showBatchDetailsTab && (
 							<TabsTrigger value="details" className="px-3">
@@ -2859,6 +3018,7 @@ export function LogDetailView({
 								</div>
 							)
 						)}
+						{/* Passthrough just renders the raw json, so there's nothing to filter */}
 						{/* An unparsed passthrough row just renders the raw json, so there's nothing to filter */}
 						<div
 							className={cn(
@@ -2866,7 +3026,11 @@ export function LogDetailView({
 								(log.content_hidden || contentWithheld || (isPassthrough && !isParsedPassthrough) || isEmbedding) && "hidden",
 							)}
 						>
-							<DropdownMenu>
+							<DropdownMenu
+								onOpenChange={(open) => {
+									if (open) setDraftRoles(new Set(visibleRoles));
+								}}
+							>
 								<DropdownMenuTrigger asChild>
 									<button
 										type="button"
@@ -2893,8 +3057,9 @@ export function LogDetailView({
 								<DropdownMenuContent align="end" className="w-48">
 									<DropdownMenuCheckboxItem
 										data-testid="log-messages-filter-all"
-										checked={visibleRoles.size === allRoles.length}
-										onCheckedChange={(checked) => setVisibleRoles(checked ? new Set(allRoles) : new Set())}
+										checked={draftRoles.size === allRoles.length}
+										onCheckedChange={(checked) => setDraftRoles(checked ? new Set(allRoles) : new Set())}
+										onSelect={(e) => e.preventDefault()}
 									>
 										{t("logs.detail.showAllMessages")}
 									</DropdownMenuCheckboxItem>
@@ -2911,30 +3076,172 @@ export function LogDetailView({
 										<DropdownMenuCheckboxItem
 											key={role}
 											data-testid={`log-messages-filter-role-${role}`}
-											checked={visibleRoles.has(role)}
-											onCheckedChange={(checked) =>
-												setVisibleRoles((prev) => {
-													const next = new Set(prev);
-													checked ? next.add(role) : next.delete(role);
-													return next;
-												})
-											}
+											checked={draftRoles.has(role)}
+											onCheckedChange={(checked) => setDraftRoles((prev) => toggleRoleInDraft(prev, role, checked === true))}
+											// 阻止 Radix 默认的选中即关闭，仅点击菜单外或 Esc 才关闭
+											onSelect={(e) => e.preventDefault()}
 										>
 											<span className={cn("mr-1.5 inline-block h-2 w-2 rounded-sm", messageDotClass[role])} />
 											{t(label)}
 										</DropdownMenuCheckboxItem>
 									))}
 									<DropdownMenuSeparator />
-									<DropdownMenuItem
-										data-testid="log-messages-filter-clear"
-										onClick={() => setVisibleRoles(new Set())}
-										className="text-muted-foreground justify-center text-[12px]"
-									>
-										{t("logs.detail.clearAll")}
-									</DropdownMenuItem>
+									<div className="flex items-center justify-between px-1 py-1">
+										<DropdownMenuItem
+											data-testid="log-messages-filter-clear"
+											onClick={() => setDraftRoles(new Set())}
+											onSelect={(e) => e.preventDefault()}
+											className="text-muted-foreground text-[12px]"
+										>
+											{t("logs.detail.clear")}
+										</DropdownMenuItem>
+										<DropdownMenuItem
+											data-testid="log-messages-filter-apply"
+											onClick={() => setVisibleRoles(new Set(draftRoles))}
+											disabled={!isRoleDraftDirty(draftRoles, visibleRoles)}
+											className="bg-primary text-primary-foreground focus:bg-primary focus:text-primary-foreground px-2.5 py-1 text-[12px] font-medium"
+										>
+											{t("logs.detail.apply")}
+										</DropdownMenuItem>
+									</div>
 								</DropdownMenuContent>
 							</DropdownMenu>
 						</div>
+						{hasPaginatedMessages ? (
+							<div className="bg-card rounded-sm border p-5">
+								<div className="text-muted-foreground mb-3 text-[10.5px] font-semibold tracking-wider uppercase">
+									{t("logs.detail.paginatedMessages", { count: paginatedMessages.length })}
+									{hasMoreMessages ? "+" : ""}
+								</div>
+								<div className="space-y-3">
+									{(paginatedMessages as PaginatedMessage[]).map((msg: PaginatedMessage, idx: number) => {
+										// responses 消息也可能带 role（如 reasoning role=assistant），只看 role 会误判进 chat 分支
+										// 变成空 Assistant 气泡；带 responses 专有标记的优先走 responses 分支
+										const msgAny = msg as any;
+										const msgType = typeof msgAny?.type === "string" ? (msgAny.type as string) : undefined;
+										const isResponsesShaped =
+											(msgType !== undefined && msgType !== "message") ||
+											Array.isArray(msgAny?.summary) ||
+											typeof msgAny?.encrypted_content === "string" ||
+											typeof msgAny?.arguments === "string" ||
+											typeof msgAny?.call_id === "string" ||
+											typeof msgAny?.status === "string" ||
+											msgAny?.output !== undefined;
+										const isChatLike = !isResponsesShaped && (msg as ChatMessage) && typeof (msg as ChatMessage).role === "string";
+										if (isChatLike) {
+											const chatMsg = msg as ChatMessage;
+											const role = ((chatMsg.role as string) || "user") as MessageRole;
+											const filterRole = normalizeChatRoleForFilter((chatMsg.role as string) || "user");
+											if (visibleRoles.size < 5 && !visibleRoles.has(filterRole)) return null;
+											const text =
+												extractMessageText(chatMsg, activeInputRevealMapping) || extractMessageText(chatMsg, activeOutputRevealMapping);
+											const reasoningText = extractChatReasoning(chatMsg, activeInputRevealMapping);
+											const chatHasPayload =
+												typeof chatMsg.content === "string"
+													? chatMsg.content.trim() !== ""
+													: (Array.isArray(chatMsg.content) && chatMsg.content.length > 0) ||
+														(chatMsg.tool_calls?.length ?? 0) > 0 ||
+														!!chatMsg.refusal ||
+														!!chatMsg.reasoning ||
+														(chatMsg.reasoning_details?.length ?? 0) > 0 ||
+														!!chatMsg.audio ||
+														(chatMsg.annotations?.length ?? 0) > 0;
+											if (!text && !reasoningText && !chatHasPayload) return null;
+											return (
+												<div key={idx}>
+													{reasoningText && (visibleRoles.has("reasoning") || visibleRoles.size === 5) ? (
+														<MessageRow role="reasoning" meta={t("logs.detail.roles.reasoning")}>
+															<CollapsibleCode text={reasoningText} preview={3} mono={false} />
+														</MessageRow>
+													) : null}
+													<MessageRow role={role} last={idx === (paginatedMessages as PaginatedMessage[]).length - 1 && !hasMoreMessages}>
+														{text ? (
+															<CollapsibleCode text={text} preview={3} mono={false} />
+														) : (
+															<LogChatMessageView message={chatMsg} audioFormat={audioFormat} />
+														)}
+													</MessageRow>
+												</div>
+											);
+										}
+										const responsesMsg = msg as ResponsesMessage;
+										const rRole = getResponsesRole(responsesMsg);
+										if (visibleRoles.size < 5 && !visibleRoles.has(rRole)) return null;
+										const text = extractResponsesText(responsesMsg, rRole === "reasoning" ? undefined : activeInputRevealMapping);
+										if (rRole === "assistant" && !text) return null;
+										const reasoning = rRole === "reasoning" ? extractReasoningParts(responsesMsg, activeInputRevealMapping) : null;
+										const reasoningHasAny =
+											!!reasoning &&
+											(reasoning.summaries.length > 0 ||
+												!!reasoning.encrypted ||
+												!!reasoning.contentText ||
+												reasoning.signatures.length > 0);
+										return (
+											<MessageRow
+												key={idx}
+												role={rRole}
+												last={idx === (paginatedMessages as PaginatedMessage[]).length - 1 && !hasMoreMessages}
+											>
+												{reasoning ? (
+													reasoningHasAny ? (
+														<div className="space-y-3">
+															{reasoning.contentText ? <CollapsibleCode text={reasoning.contentText} preview={3} mono={false} /> : null}
+															{reasoning.summaries.map((s: string, i: number) => (
+																<div key={`s-${i}`} className="space-y-1">
+																	{reasoning.summaries.length > 1 ? (
+																		<div className="text-muted-foreground text-[10.5px] font-semibold tracking-wider uppercase">
+																			{t("logs.detail.summary")} {i + 1}
+																		</div>
+																	) : null}
+																	<CollapsibleCode key={i} text={s} preview={3} mono={false} />
+																</div>
+															))}
+															{reasoning.encrypted ? (
+																<div className="space-y-1">
+																	<div className="text-muted-foreground text-[10.5px] font-semibold tracking-wider uppercase">
+																		{t("logs.detail.encrypted")}
+																	</div>
+																	<CollapsibleCode text={reasoning.encrypted} preview={2} />
+																</div>
+															) : null}
+															{reasoning.signatures.length > 0 ? (
+																<EncryptedReveal
+																	text={reasoning.signatures.join("\n\n")}
+																	label={
+																		reasoning.signatures.length > 1
+																			? t("logs.detail.encryptedSignatures")
+																			: t("logs.detail.encryptedSignature")
+																	}
+																/>
+															) : null}
+														</div>
+													) : (
+														<div className="text-muted-foreground text-[12px] italic">{t("logs.detail.noReasoningContentAvailable")}</div>
+													)
+												) : text ? (
+													<CollapsibleCode text={text} preview={3} mono={false} />
+												) : (
+													<div className="text-muted-foreground text-xs">{t("logs.detail.noContent")}</div>
+												)}
+											</MessageRow>
+										);
+									})}
+								</div>
+								{hasMoreMessages ? (
+									<div className="flex justify-center pt-3">
+										<Button
+											variant="outline"
+											size="sm"
+											onClick={() => onLoadMore?.()}
+											disabled={isFetchingMoreMessages}
+										>
+											{isFetchingMoreMessages ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+											{t("logs.detail.loadMore")}
+										</Button>
+									</div>
+								) : null}
+							</div>
+						) : null}
 						{(log.ocr_input || log.ocr_output) && <OCRView ocrInput={log.ocr_input} ocrOutput={log.ocr_output} />}
 						{(log.speech_input || log.speech_output) && (
 							<SpeechView
@@ -3013,7 +3320,7 @@ export function LogDetailView({
 											(visibleRoles.size < allRoles.length
 												? log.input_history?.filter((m) => {
 														if (!m) return false;
-														const mainRole = ((m.role as string) || "user") as MessageRole;
+														const mainRole = normalizeChatRoleForFilter((m.role as string) || "user");
 														const hasReasoning = !!extractChatReasoning(m);
 														return visibleRoles.has(mainRole) || (hasReasoning && visibleRoles.has("reasoning"));
 													})
@@ -3023,7 +3330,7 @@ export function LogDetailView({
 											const text = extractMessageText(message, activeInputRevealMapping);
 											const reasoningText = extractChatReasoning(message, activeInputRevealMapping);
 											const showAll = visibleRoles.size === allRoles.length;
-											const showMain = showAll || visibleRoles.has(role);
+											const showMain = showAll || visibleRoles.has(normalizeChatRoleForFilter((message.role as string) || "user"));
 											const showReasoning = !!reasoningText && (showAll || visibleRoles.has("reasoning"));
 											const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
 											const isOverallLast =
@@ -3335,29 +3642,6 @@ export function LogDetailView({
 								/>
 							</CollapsibleBox>
 						)}
-
-						{(displayErrorMessage || log.error_details?.error.error != null || log.status === "error") && (
-							<LogErrorCard
-								message={
-									displayErrorMessage ??
-									(log.content_hidden
-										? statusCode
-											? t("logs.detail.errorNotStoredWithStatus", { statusCode })
-											: t("logs.detail.errorNotStored")
-										: statusCode
-											? t("logs.detail.providerErrorNoMessageWithStatus", { statusCode })
-											: t("logs.detail.providerErrorNoMessage"))
-								}
-								copyText={displayErrorMessage}
-								details={
-									log.error_details?.error.error != null
-										? typeof log.error_details.error.error === "string"
-											? log.error_details.error.error
-											: JSON.stringify(log.error_details.error.error, null, 2)
-										: null
-								}
-							/>
-						)}
 					</TabsContent>
 
 					<TabsContent value="tools" className="space-y-3">
@@ -3481,8 +3765,13 @@ export function LogDetailView({
 								</div>
 							</CollapsibleBox>
 						)}
-						{log.routing_engine_logs ? (
-							<RoutingDecisionLogs logs={log.routing_engine_logs} />
+						{isDetailMetaLoading ? (
+							<div data-testid="logdetails-routing-skeleton" className="space-y-2 rounded-sm border p-4">
+								<Skeleton className="h-4 w-28" />
+								<Skeleton className="h-16 w-full" />
+							</div>
+						) : log.routing_engine_logs ? (
+							<RoutingDecisionLogs logs={log.routing_engine_logs!} />
 						) : (
 							<div className="text-muted-foreground rounded-sm border border-dashed p-5 text-center text-sm">
 								{t("logs.detail.noRoutingLogsForThisRequest")}{" "}
@@ -3491,8 +3780,13 @@ export function LogDetailView({
 					</TabsContent>
 
 					<TabsContent value="plugins" className="space-y-3">
-						{log.plugin_logs ? (
-							<PluginLogsView pluginLogs={log.plugin_logs} />
+						{isDetailMetaLoading ? (
+							<div data-testid="logdetails-plugin-skeleton" className="space-y-2 rounded-sm border p-4">
+								<Skeleton className="h-4 w-28" />
+								<Skeleton className="h-16 w-full" />
+							</div>
+						) : log.plugin_logs ? (
+							<PluginLogsView pluginLogs={log.plugin_logs!} />
 						) : (
 							<div className="text-muted-foreground rounded-sm border border-dashed p-5 text-center text-sm">
 								{t("mcpLogs.noPluginLogs")}
@@ -3501,6 +3795,12 @@ export function LogDetailView({
 					</TabsContent>
 
 					<TabsContent value="raw" className="space-y-3">
+						{isRawFetching ? (
+							<div className="flex items-center justify-center py-8">
+								<Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
+								<span className="text-muted-foreground ml-2 text-sm">{t("logs.detail.loadingRawPayload")}</span>
+							</div>
+						) : null}
 						{isParsedPassthrough && passthroughRequestBody && (
 							<PassthroughBodyBox
 								title={passthroughRequestTitle}
@@ -3577,13 +3877,13 @@ export function LogDetailView({
 								</CollapsibleBox>
 							</>
 						)}
-						{!rawRequest && !rawResponse && !passthroughRequestBody && !passthroughResponseBody && (
+						{!isRawFetching && !rawRequest && !rawResponse && !passthroughRequestBody && !passthroughResponseBody && (
 							<RawJsonUnavailableNotice provider={log.provider} />
 						)}
 					</TabsContent>
 				</Tabs>
 			</div>
-		</>
+		</div>
 	);
 }
 

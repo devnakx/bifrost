@@ -494,6 +494,11 @@ export interface LLMUsage {
 	prompt_tokens: number;
 	completion_tokens: number;
 	total_tokens: number;
+	estimation?: {
+		prompt?: boolean;
+		completion?: boolean;
+		tokenizer?: string;
+	};
 	audio_seconds?: number;
 	prompt_tokens_details?: TokenDetails;
 	completion_tokens_details?: CompletionTokensDetails;
@@ -836,7 +841,7 @@ export interface LogEntry {
 	selected_key?: DBKey;
 	virtual_key?: VirtualKey;
 	input_history: ChatMessage[];
-	responses_input_history: ResponsesMessage[];
+	responses_input_history?: ResponsesMessage[];
 	content_summary?: string;
 	list_preview?: string;
 	output_message?: ChatMessage;

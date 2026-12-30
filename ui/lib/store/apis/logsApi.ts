@@ -21,6 +21,7 @@ import {
 	RankingDimension,
 	RecalcJobStatus,
 	RecalculateCostResponse,
+	RedactionMapping,
 	ThroughputHistogramResponse,
 	TokenHistogramResponse,
 } from "@/lib/types/logs";
@@ -29,6 +30,20 @@ import { chartTimezone } from "@/lib/utils/bucketTime";
 import { withPeriodTimezone } from "@/lib/utils/timeRange";
 import { baseApi } from "./baseApi";
 import { GetLogByIdArg, normalizeGetLogByIdArg } from "./logsApi.utils";
+
+export interface LogMessagesResponse {
+	messages: unknown[];
+	offset: number;
+	limit: number;
+	total: number;
+	has_more: boolean;
+}
+
+export interface LogRawResponse {
+	raw_request: string;
+	raw_response: string;
+	redaction_mapping?: RedactionMapping;
+}
 
 // Helper function to build filter params
 function buildFilterParams(filters: LogFilters): Record<string, string | number> {
@@ -516,7 +531,7 @@ export const logsApi = baseApi.injectEndpoints({
 			invalidatesTags: ["Logs"],
 		}),
 
-		// Get a single log entry by ID (includes raw_request and raw_response).
+		// Get a single log entry by ID (metadata slim - heavy fields via dedicated endpoints).
 		// Pass the row's timestamp when known: a ClickHouse log store uses it to
 		// prune the lookup instead of scanning the whole logs table.
 		getLogById: builder.query<LogEntry, GetLogByIdArg>({
@@ -528,6 +543,49 @@ export const logsApi = baseApi.injectEndpoints({
 			serializeQueryArgs: ({ queryArgs }) => ({ id: normalizeGetLogByIdArg(queryArgs).id }),
 			providesTags: (result, error, arg) => [{ type: "Logs", id: normalizeGetLogByIdArg(arg).id }],
 		}),
+
+		// Paginated messages for a log - infinite scroll (RTK 2.8.2 infiniteQuery)
+		getLogMessages: builder.infiniteQuery<LogMessagesResponse, { id: string; roles?: string[] }, number>({
+			infiniteQueryOptions: {
+				initialPageParam: 0,
+				getNextPageParam: (lastPage, _allPages, lastPageParam) => {
+					if (!lastPage.has_more) return undefined;
+					return lastPageParam + lastPage.messages.length;
+				},
+			},
+			query: ({ queryArg, pageParam }) => ({
+				url: `/logs/${encodeURIComponent(queryArg.id)}/messages`,
+				params: {
+					offset: pageParam,
+					limit: 20,
+					order: "desc",
+					...(queryArg.roles && queryArg.roles.length > 0 && queryArg.roles.length < 5 ? { roles: queryArg.roles.join(",") } : {}),
+				},
+			}),
+			providesTags: (_result, _error, arg) => [{ type: "LogMessages", id: arg.id }],
+		}),
+
+		// Raw request/response + redaction mapping - lazy loaded on demand
+		getLogRaw: builder.query<LogRawResponse, string>({
+			query: (id) => `/logs/${encodeURIComponent(id)}/raw`,
+			providesTags: (_result, _error, id) => [{ type: "LogRaw", id }],
+		}),
+
+		// 单页消息查询（导出合并用，复用 baseQuery 鉴权链路）
+		getLogMessagesPage: builder.query<LogMessagesResponse, { id: string; offset: number; limit: number; roles?: string[]; order?: string }>(
+			{
+				query: ({ id, offset, limit, roles, order }) => ({
+					url: `/logs/${encodeURIComponent(id)}/messages`,
+					params: {
+						offset,
+						limit,
+						order: order ?? "desc",
+						...(roles && roles.length > 0 && roles.length < 5 ? { roles: roles.join(",") } : {}),
+					},
+				}),
+				providesTags: (_result, _error, arg) => [{ type: "LogMessages", id: arg.id }],
+			},
+		),
 	}),
 });
 
@@ -572,4 +630,8 @@ export const {
 	useCancelRecalculateCostJobMutation,
 	useLazyGetLogByIdQuery,
 	useGetLogByIdQuery,
+	useGetLogMessagesInfiniteQuery,
+	useGetLogRawQuery,
+	useLazyGetLogRawQuery,
+	useLazyGetLogMessagesPageQuery,
 } = logsApi;

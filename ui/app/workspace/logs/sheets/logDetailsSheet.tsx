@@ -1,15 +1,15 @@
 import { SheetNavigationButtons } from "@/components/sheetNavigationButtons";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { useSheetNavigation } from "@/hooks/useSheetNavigation";
-import { useGetLogByIdQuery } from "@/lib/store/apis/logsApi";
+import { logsApi, useGetLogByIdQuery, useGetLogMessagesInfiniteQuery } from "@/lib/store/apis/logsApi";
 import { useGetPromptQuery } from "@/lib/store/apis/promptsApi";
-import type { LogEntry } from "@/lib/types/logs";
-import { Loader2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { LogDetailView } from "./logDetailView";
+import { useAppDispatch } from "@/lib/store/hooks";
 import { pollWhileVisible } from "@/lib/store/polling";
+import type { LogEntry } from "@/lib/types/logs";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { LogDetailView, type MessageRole } from "./logDetailView";
 
 interface LogDetailSheetProps {
 	log: LogEntry | null;
@@ -46,6 +46,7 @@ export function LogDetailSheet({
 }: LogDetailSheetProps) {
 	const { t } = useTranslation("observability");
 	const { t: tCommon } = useTranslation("common");
+	const dispatch = useAppDispatch();
 	const [pollingInterval, setPollingInterval] = useState(0);
 	const [errorRetries, setErrorRetries] = useState(0);
 	// Whether the last request that settled failed. RTK clears isError while a retry is pending,
@@ -85,6 +86,26 @@ export function LogDetailSheet({
 		}
 	}, [isError, isFetching, requestId]);
 
+	// 角色过滤状态上提：默认仅 user/assistant；全选 5 个 = 全量（省略 roles）；切换后 queryArg 变化自动从 page 0 重取
+	const [visibleRoles, setVisibleRoles] = useState<Set<MessageRole>>(new Set<MessageRole>(["user", "assistant"]));
+	const messageRoles = useMemo(() => (visibleRoles.size === 5 ? undefined : [...visibleRoles]), [visibleRoles]);
+	const messagesQueryArg = useMemo(() => ({ id: log?.id ?? "", roles: messageRoles }), [log?.id, messageRoles]);
+
+	// 首屏消息分页（offset=0, limit=20）- 随 open/id/roles 变化自动请求
+	const {
+		data: messagesData,
+		fetchNextPage,
+		hasNextPage,
+		isFetchingNextPage,
+	} = useGetLogMessagesInfiniteQuery(messagesQueryArg, {
+		skip: !open || !log?.id,
+	});
+
+	const flatMessages = useMemo(() => {
+		if (!messagesData?.pages) return [];
+		return messagesData.pages.flatMap((p) => p.messages);
+	}, [messagesData]);
+
 	// After a failure only the failure budget decides: RTK keeps the last good data, so a log that
 	// was processing would otherwise keep polling however many requests fail.
 	const shouldPoll = lastRequestFailed ? errorRetries < MAX_ERROR_POLL_ATTEMPTS : fullLog?.status === "processing";
@@ -106,6 +127,14 @@ export function LogDetailSheet({
 		setPollingInterval(shouldPoll ? 2000 : 0);
 	}, [shouldPoll]);
 
+	// 轮询衔接：status=processing 时每次元数据刷新后 invalidate messages 缓存，使首页随流式进度刷新
+	useEffect(() => {
+		if (!open || !log?.id) return;
+		if (fullLog?.status === "processing") {
+			dispatch(logsApi.util.invalidateTags([{ type: "LogMessages", id: log.id }]));
+		}
+	}, [fullLog, open, log?.id, dispatch]);
+
 	// Keyboard navigation: arrow up/down to navigate between logs
 	const { prev: prevKeys, next: nextKeys } = useSheetNavigation({
 		enabled: open,
@@ -116,7 +145,6 @@ export function LogDetailSheet({
 
 	if (!log) return null;
 
-	// Show a loader only on the initial fetch, not during background polling refetches.
 	const displayLog: LogEntry = isFullDataReady && fullLog ? fullLog : log;
 	const resolvedSelectedPromptName = selectedPromptData?.prompt?.name ?? displayLog.selected_prompt_name ?? "";
 
@@ -124,8 +152,13 @@ export function LogDetailSheet({
 		<Sheet open={open} onOpenChange={onOpenChange}>
 			<SheetContent
 				resizeKey="log-details"
+				data-testid="log-detail-sheet"
 				className="border-secondary flex w-full flex-col gap-2 overflow-x-hidden border p-0 sm:max-w-[60%] 2xl:max-w-[40%]"
 			>
+				<SheetTitle className="sr-only">{t("logs.detail.sheetTitle")}</SheetTitle>
+				<SheetDescription className="sr-only">
+					{isFullDataReady && displayLog ? t("logs.detail.sheetDescription", { id: displayLog.id }) : t("logs.detail.sheetTitle")}
+				</SheetDescription>
 				{refreshStopped ? (
 					<div
 						role="status"
@@ -138,45 +171,47 @@ export function LogDetailSheet({
 						</Button>
 					</div>
 				) : null}
-				{!isFullDataReady ? (
-					<div className="flex h-full items-center justify-center">
-						<SheetTitle className="sr-only">{t("logs.detail.loadingDetails")}</SheetTitle>
-						<Loader2 className="text-muted-foreground h-6 w-6 animate-spin" />
-					</div>
-				) : (
-					<LogDetailView
-						log={displayLog}
-						resolvedSelectedPromptName={resolvedSelectedPromptName}
-						handleDelete={handleDelete}
-						canReveal={canReveal}
-						onClose={() => onOpenChange(false)}
-						onFilterByParentRequestId={onFilterByParentRequestId}
-						onFilterBySessionId={onFilterBySessionId}
-						onOpenLog={onOpenLog}
-						headerAction={
-							<>
-								{displayLog.parent_request_id && onViewSession ? (
-									<Button
-										variant="outline"
-										size="sm"
-										data-testid="session-button-view"
-										onClick={() => onViewSession(displayLog.parent_request_id as string, displayLog.id)}
-									>
-										{t("logs.detail.viewSession")}
-									</Button>
-								) : null}
-								<SheetNavigationButtons
-									hasPrev={hasPrev}
-									hasNext={hasNext}
-									onNavigate={(dir) => onNavigate?.(dir)}
-									prevKeys={prevKeys}
-									nextKeys={nextKeys}
-									entityLabel={t("logs.detail.entityLog")}
-								/>
-							</>
-						}
-					/>
-				)}
+				<LogDetailView
+					log={displayLog}
+					resolvedSelectedPromptName={resolvedSelectedPromptName}
+					isMetaDataLoading={!isFullDataReady}
+					handleDelete={handleDelete}
+					canReveal={canReveal}
+					onClose={() => onOpenChange(false)}
+					onFilterByParentRequestId={onFilterByParentRequestId}
+					paginatedMessages={flatMessages}
+					hasMoreMessages={Boolean(hasNextPage)}
+					isFetchingMoreMessages={isFetchingNextPage}
+					onLoadMore={() => {
+						if (hasNextPage && !isFetchingNextPage) fetchNextPage();
+					}}
+					visibleRoles={visibleRoles}
+					setVisibleRoles={setVisibleRoles}
+					onFilterBySessionId={onFilterBySessionId}
+					onOpenLog={onOpenLog}
+					headerAction={
+						<>
+							{displayLog.parent_request_id && onViewSession ? (
+								<Button
+									variant="outline"
+									size="sm"
+									data-testid="session-button-view"
+									onClick={() => onViewSession(displayLog.parent_request_id as string, displayLog.id)}
+								>
+									{t("logs.detail.viewSession")}
+								</Button>
+							) : null}
+							<SheetNavigationButtons
+								hasPrev={hasPrev}
+								hasNext={hasNext}
+								onNavigate={(dir) => onNavigate?.(dir)}
+								prevKeys={prevKeys}
+								nextKeys={nextKeys}
+								entityLabel={t("logs.detail.entityLog")}
+							/>
+						</>
+					}
+				/>
 			</SheetContent>
 		</Sheet>
 	);

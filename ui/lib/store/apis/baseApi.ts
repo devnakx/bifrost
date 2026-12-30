@@ -169,6 +169,8 @@ export const baseApi = createApi({
 	tagTypes: [
 		"Datasheet",
 		"Logs",
+		"LogMessages",
+		"LogRaw",
 		"MCPLogs",
 		"Providers",
 		"MCPClients",
