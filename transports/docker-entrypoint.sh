@@ -275,6 +275,12 @@ if [ $# -gt 1 ]; then
     parse_args "$@"
 fi
 
+# 优先使用 bifrost 二进制，回退到旧的 main 命名
+BIFROST_BIN=/app/bifrost
+if [ ! -x "$BIFROST_BIN" ]; then
+    BIFROST_BIN=/app/main
+fi
+
 # Record the port the server will listen on (after PORT and --port) so the
 # image HEALTHCHECK, which runs in a separate process without the arguments,
 # probes the right one. Best effort: a read-only filesystem must not stop the start.
@@ -282,4 +288,4 @@ BIFROST_PORT_FILE="${BIFROST_PORT_FILE:-/tmp/bifrost.port}"
 printf '%s' "$APP_PORT" > "$BIFROST_PORT_FILE" 2>/dev/null || true
 
 # Build the command with environment variables and standard arguments
-exec /app/main -app-dir "$APP_DIR" -port "$APP_PORT" -host "$APP_HOST" -log-level "$LOG_LEVEL" -log-style "$LOG_STYLE"
+exec "$BIFROST_BIN" -app-dir "$APP_DIR" -port "$APP_PORT" -host "$APP_HOST" -log-level "$LOG_LEVEL" -log-style "$LOG_STYLE"
