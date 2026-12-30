@@ -15,8 +15,24 @@ export interface NavItem {
 	isExternal?: boolean;
 	queryParam?: string; // Optional: for tab-based subitems (e.g., "client-settings")
 	testId?: string; // Optional: pin the data-testid slug across a rename (else derived from title)
-	enterpriseOnly?: boolean; // OSS renders an enterprise upsell here; the command palette hides it outside enterprise
+	enterpriseOnly?: boolean; // Enterprise-only entry; OSS builds omit it from every navigation surface
 }
+
+// Drops enterprise-only entries, and any group left without a child, from an OSS navigation tree.
+export const filterEnterpriseOnlyNavItems = (items: NavItem[], isEnterprise: boolean): NavItem[] => {
+	if (isEnterprise) return items;
+	const visible: NavItem[] = [];
+	for (const item of items) {
+		if (item.enterpriseOnly) continue;
+		if (!item.subItems?.length) {
+			visible.push(item);
+			continue;
+		}
+		const visibleSubItems = filterEnterpriseOnlyNavItems(item.subItems, false);
+		if (visibleSubItems.length > 0) visible.push({ ...item, subItems: visibleSubItems });
+	}
+	return visible;
+};
 
 export const getNavItemHref = (item: Pick<NavItem, "url" | "queryParam">) => {
 	return item.queryParam ? `${item.url}?tab=${item.queryParam}` : item.url;

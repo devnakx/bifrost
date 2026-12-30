@@ -20,4 +20,27 @@ test.describe('Sidebar navigation', () => {
       await expect.poll(() => new URL(page.url()).pathname).toBe(c.path)
     })
   }
+
+  // The OSS build has no enterprise pages, so their upsell entries must stay out
+  // of the sidebar even though every RBAC check passes (the fallback grants all).
+  test('keeps enterprise-only pages out of the sidebar', async ({ page, sidebarPage }) => {
+    await page.goto('/workspace/dashboard')
+    await expect(sidebarPage.groupButton('models')).toBeVisible()
+
+    for (const slug of ['alerting', 'guardrails', 'edge-control', 'cluster', 'adaptive-routing']) {
+      await expect(sidebarPage.groupButton(slug)).toHaveCount(0)
+    }
+
+    await sidebarPage.groupButton('models').click()
+    await expect(sidebarPage.subItemLink('circuit-breaker')).toHaveCount(0)
+
+    await sidebarPage.groupButton('governance').click()
+    for (const slug of ['org-chart', 'users', 'business-units', 'user-provisioning', 'rbac', 'access-profiles', 'projects', 'audit-logs']) {
+      await expect(sidebarPage.subItemLink(slug)).toHaveCount(0)
+    }
+    await expect(sidebarPage.subItemLink('virtual-keys')).toBeVisible()
+
+    await sidebarPage.groupButton('settings').click()
+    await expect(sidebarPage.subItemLink('api-keys')).toHaveCount(0)
+  })
 })

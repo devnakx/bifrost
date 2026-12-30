@@ -17,6 +17,7 @@ import {
 	DatabaseZap,
 	FileSpreadsheet,
 	Flag,
+	FlaskConical,
 	FolderGit,
 	Gavel,
 	Globe,
@@ -73,7 +74,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "@/lib/i18n";
 
-import type { NavItem } from "./navItem";
+import { filterEnterpriseOnlyNavItems, type NavItem } from "./navItem";
 
 export { getNavItemHref, type NavItem } from "./navItem";
 
@@ -121,7 +122,8 @@ export function WarpNavIcon({ className, ...props }: React.SVGProps<SVGSVGElemen
 /**
  * The workspace navigation tree, with `hasAccess` resolved against the caller's RBAC
  * permissions and feature flags. The sidebar and the command palette both render from
- * this, so a page added here shows up in both.
+ * this, so a page added here shows up in both. OSS builds drop `enterpriseOnly` entries
+ * here, keeping both surfaces from ever disagreeing about what exists.
  */
 export function useNavItems(): NavItem[] {
 	const { t, i18n } = useTranslation("shell");
@@ -810,6 +812,16 @@ export function useNavItems(): NavItem[] {
 					]
 				: []),
 			{
+				id: "evals",
+				title: t("nav.evals"),
+				url: "https://www.getmaxim.ai",
+				icon: FlaskConical,
+				description: t("navDesc.evals"),
+				isExternal: true,
+				hasAccess: true,
+				enterpriseOnly: true,
+			},
+			{
 				id: "settings",
 				title: t("nav.settings"),
 				url: "/workspace/config",
@@ -968,5 +980,5 @@ export function useNavItems(): NavItem[] {
 		],
 	);
 
-	return items;
+	return useMemo(() => filterEnterpriseOnlyNavItems(items, IS_ENTERPRISE), [items]);
 }

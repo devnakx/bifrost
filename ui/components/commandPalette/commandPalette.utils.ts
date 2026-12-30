@@ -1,4 +1,4 @@
-import { getNavItemHref, type NavItem } from "@/components/navigation/navItem";
+import { filterEnterpriseOnlyNavItems, getNavItemHref, type NavItem } from "@/components/navigation/navItem";
 
 export interface PaletteNavCommand {
 	id: string; // the href, unique across the palette
@@ -51,7 +51,7 @@ export function flattenNavItems(items: NavItem[], isEnterprise: boolean): Palett
 	const seen = new Set<string>();
 	const out: PaletteNavCommand[] = [];
 	const push = (item: NavItem, section?: string) => {
-		if (item.hasAccess === false || (item.enterpriseOnly && !isEnterprise)) return;
+		if (item.hasAccess === false) return;
 		const href = getNavItemHref(item);
 		if (seen.has(href)) return;
 		seen.add(href);
@@ -65,12 +65,11 @@ export function flattenNavItems(items: NavItem[], isEnterprise: boolean): Palett
 			keywords: [section, item.description].filter((k): k is string => !!k),
 		});
 	};
-	for (const item of items) {
+	for (const item of filterEnterpriseOnlyNavItems(items, isEnterprise)) {
 		if (!item.subItems?.length) {
 			push(item);
 			continue;
 		}
-		if (item.enterpriseOnly && !isEnterprise) continue;
 		for (const sub of item.subItems) push(sub, item.title);
 	}
 	return out;
