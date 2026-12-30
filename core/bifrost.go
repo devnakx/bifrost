@@ -9035,6 +9035,8 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 					req.Context.SetValue(schemas.BifrostContextKeyResolvedAlias, nil)
 				}
 				req.SetModel(resolvedModel)
+				// Reset accumulated stream usage on each attempt so fallbacks start fresh.
+				req.Context.SetValue(schemas.BifrostContextKeyStreamAccumulatedUsage, nil)
 				// An earlier attempt with injected tools may have switched passthrough off;
 				// this attempt decides afresh from the caller's settings.
 				restoreAnthropicPassthroughAfterInjectedTools(req.Context)

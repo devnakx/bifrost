@@ -470,6 +470,7 @@ func clearCtxForFallback(ctx *schemas.BifrostContext) {
 	ctx.ClearValue(schemas.BifrostContextKeyConnectionClosed)
 	ctx.ClearValue(schemas.BifrostContextKeyStreamAttemptAbort)
 	ctx.ClearValue(schemas.BifrostContextKeySupportsAssistantPrefill)
+	ctx.ClearValue(schemas.BifrostContextKeyStreamAccumulatedUsage)
 	ctx.ClearValue(schemas.BifrostContextKeyDisableStore)
 	// A fallback model decides its own structured-output path.
 	ctx.ClearValue(schemas.BifrostContextKeyStructuredOutputGrammarRetry)
