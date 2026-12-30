@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/logstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,14 @@ func (s *customLogsStub) GetLog(_ context.Context, id string) (*logstore.Log, er
 		return &cp, nil
 	}
 	return nil, logstore.ErrNotFound
+}
+
+func (s *customLogsStub) GetLogDetail(ctx context.Context, id string) (*logstore.Log, error) {
+	return s.GetLog(ctx, id)
+}
+
+func (s *customLogsStub) GetLogMessagesPayload(ctx context.Context, id string) (*logstore.Log, error) {
+	return s.GetLog(ctx, id)
 }
 
 func (s *customLogsStub) Search(_ context.Context, filters *logstore.SearchFilters, pagination *logstore.PaginationOptions) (*logstore.SearchResult, error) {
@@ -53,6 +62,77 @@ func newCustomRequestCtx(id, query string) *fasthttp.RequestCtx {
 		ctx.URI().SetQueryString(query)
 	}
 	return ctx
+}
+
+func TestLoggingCustom_DetailMessagesRaw(t *testing.T) {
+	row := &logstore.Log{
+		ID:                    "log-1",
+		Object:                string(schemas.ChatCompletionRequest),
+		ContentSummary:        "full summary",
+		ListPreview:           "latest preview",
+		RawRequest:            `{"raw":"req"}`,
+		RawResponse:           `{"raw":"resp"}`,
+		ResponsesInputHistory: `[{"role":"user"}]`,
+		ResponsesOutput:       `[{"role":"assistant"}]`,
+		InputHistoryParsed: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("s")}},
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("u")}},
+		},
+		OutputMessageParsed: &schemas.ChatMessage{
+			Role:    schemas.ChatMessageRoleAssistant,
+			Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("a")},
+		},
+	}
+	h := newTestLoggingHandler(t, &customLogsStub{dashboardLogManager: dashboardLogManager{logs: map[string]*logstore.Log{"log-1": row}}}, noRedactedKeys{})
+
+	// GET /api/logs/{id}: slimmed, excludes heavy fields
+	ctx := newCustomRequestCtx("log-1", "")
+	h.getLogByID(ctx)
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+	var detail map[string]any
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &detail))
+	assert.Equal(t, "full summary", detail["content_summary"])
+	assert.Equal(t, "latest preview", detail["list_preview"])
+	for _, heavy := range []string{"raw_request", "raw_response", "responses_input_history", "responses_output"} {
+		_, exists := detail[heavy]
+		assert.False(t, exists, "heavy field %s must be omitted", heavy)
+	}
+
+	// GET /api/logs/{id}/messages: 5-field wire contract, desc & role filtering
+	ctx = newCustomRequestCtx("log-1", "limit=2&order=desc")
+	h.getLogMessages(ctx)
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+	var msgResp struct {
+		Messages []json.RawMessage `json:"messages"`
+		Offset   int               `json:"offset"`
+		Limit    int               `json:"limit"`
+		Total    int               `json:"total"`
+		HasMore  bool              `json:"has_more"`
+	}
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &msgResp))
+	assert.Len(t, msgResp.Messages, 2)
+	assert.Equal(t, 3, msgResp.Total)
+	assert.True(t, msgResp.HasMore)
+	assert.Contains(t, string(msgResp.Messages[0]), `"a"`)
+
+	// Invalid query params -> 400; missing id -> 404
+	for _, q := range []string{"offset=-1", "limit=0", "order=sideways", "roles=unknown"} {
+		c := newCustomRequestCtx("log-1", q)
+		h.getLogMessages(c)
+		assert.Equal(t, fasthttp.StatusBadRequest, c.Response.StatusCode(), q)
+	}
+	ctx = newCustomRequestCtx("missing", "")
+	h.getLogMessages(ctx)
+	assert.Equal(t, fasthttp.StatusNotFound, ctx.Response.StatusCode())
+
+	// GET /api/logs/{id}/raw
+	ctx = newCustomRequestCtx("log-1", "")
+	h.getLogRaw(ctx)
+	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
+	var rawResp map[string]any
+	require.NoError(t, json.Unmarshal(ctx.Response.Body(), &rawResp))
+	assert.Equal(t, `{"raw":"req"}`, rawResp["raw_request"])
+	assert.Equal(t, `{"raw":"resp"}`, rawResp["raw_response"])
 }
 
 func TestLoggingCustom_CountCacheAndKeyDeterminism(t *testing.T) {

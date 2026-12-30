@@ -121,6 +121,36 @@ func TestLogCustom_SkipCountAndRootsOnly(t *testing.T) {
 	assert.Equal(t, "root-1", roots.Logs[0].ID)
 }
 
+func TestLogCustom_DetailAndMessagesProjections(t *testing.T) {
+	hybrid, inner, _ := newTestHybrid(t)
+	defer hybrid.Close(context.Background())
+	ctx := context.Background()
+
+	entry := makeCustomChatLog("proj-1", "hello", "world", time.Now().UTC().Truncate(time.Millisecond))
+	require.NoError(t, entry.SerializeFields())
+	require.NoError(t, hybrid.Create(ctx, entry))
+	waitForUploads(t, func() bool {
+		row, err := inner.FindByID(ctx, "proj-1")
+		return err == nil && row.HasObject
+	})
+
+	detail, err := hybrid.FindByIDDetail(ctx, "proj-1")
+	require.NoError(t, err)
+	assert.Empty(t, detail.RawRequest)
+	assert.Empty(t, detail.RawResponse)
+	assert.Empty(t, detail.ResponsesInputHistory)
+	assert.Empty(t, detail.ResponsesOutput)
+
+	msgs, err := hybrid.FindByIDMessagesProjection(ctx, "proj-1")
+	require.NoError(t, err)
+	assert.Equal(t, "proj-1", msgs.ID)
+	assert.Equal(t, string(schemas.ChatCompletionRequest), msgs.Object)
+	assert.NotEmpty(t, msgs.InputHistoryParsed)
+	require.NotNil(t, msgs.OutputMessageParsed)
+	assert.Empty(t, msgs.RawRequest)
+	assert.Empty(t, msgs.RawResponse)
+}
+
 func responsesMessage(role schemas.ResponsesMessageRoleType, body string) schemas.ResponsesMessage {
 	msgType := schemas.ResponsesMessageTypeMessage
 	return schemas.ResponsesMessage{

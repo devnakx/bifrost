@@ -4,6 +4,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -631,6 +632,9 @@ func (h *LoggingHandler) RegisterRoutes(r *router.Router, middlewares ...schemas
 	r.POST("/api/logs/user-agent-mappings", lib.ChainMiddlewares(h.createUserAgentMapping, middlewares...))
 	r.PUT("/api/logs/user-agent-mappings/{id}", lib.ChainMiddlewares(h.updateUserAgentMapping, middlewares...))
 	r.DELETE("/api/logs/user-agent-mappings/{id}", lib.ChainMiddlewares(h.deleteUserAgentMapping, middlewares...))
+	// 详情拆分：messages / raw 必须注册在通用 {id} 之前，避免通配吃掉子路径
+	r.GET("/api/logs/{id}/messages", lib.ChainMiddlewares(h.withHiddenRequestTypes(h.getLogMessages), middlewares...))
+	r.GET("/api/logs/{id}/raw", lib.ChainMiddlewares(h.withHiddenRequestTypes(h.getLogRaw), middlewares...))
 	r.GET("/api/logs/app-icons", lib.ChainMiddlewares(h.listAppIcons, middlewares...))
 	r.GET("/api/logs/{id}", lib.ChainMiddlewares(h.withHiddenRequestTypes(h.getLogByID), middlewares...))
 	r.GET("/api/logs/search", lib.ChainMiddlewares(h.withContentSearchGate(h.requireContentAccess(h.withHiddenRequestTypes(h.searchLogs))), middlewares...))
@@ -1456,7 +1460,7 @@ func (h *LoggingHandler) getLogTrace(ctx *fasthttp.RequestCtx) {
 	SendJSON(ctx, trace)
 }
 
-// getLogByID handles GET /api/logs/{id} - Get a single log entry by ID including raw_request and raw_response
+// getLogByID handles GET /api/logs/{id} - Get a single log entry by ID（元数据瘦身：默认不返回四重字段）
 func (h *LoggingHandler) getLogByID(ctx *fasthttp.RequestCtx) {
 	id, ok := ctx.UserValue("id").(string)
 	if !ok || id == "" {
@@ -1473,7 +1477,15 @@ func (h *LoggingHandler) getLogByID(ctx *fasthttp.RequestCtx) {
 		ctx.SetUserValue(logstore.LogTimestampContextKey, ts)
 	}
 
-	log, err := h.logManager.GetLog(ctx, id)
+	var log *logstore.Log
+	var err error
+	if detailMgr, ok := h.logManager.(interface {
+		GetLogDetail(context.Context, string) (*logstore.Log, error)
+	}); ok {
+		log, err = detailMgr.GetLogDetail(ctx, id)
+	} else {
+		log, err = h.logManager.GetLog(ctx, id)
+	}
 	if err != nil {
 		if errors.Is(err, logstore.ErrNotFound) {
 			SendError(ctx, fasthttp.StatusNotFound, "log not found")
@@ -1506,7 +1518,126 @@ func (h *LoggingHandler) getLogByID(ctx *fasthttp.RequestCtx) {
 	}
 	readRuleRowAsRouter(h.liveStore(), log)
 
+	// 确保四重字段不出现在元数据响应中（tables.go RawRequest/RawResponse 已改为 omitempty，Responses*Parsed 本就 omitempty，置空后单次 SendJSON 即可）
+	log.ResponsesInputHistory = ""
+	log.ResponsesInputHistoryParsed = nil
+	log.ResponsesOutput = ""
+	log.ResponsesOutputParsed = nil
+	log.RawRequest = ""
+	log.RawResponse = ""
+
 	SendJSON(ctx, log)
+}
+
+// getLogMessages handles GET /api/logs/{id}/messages?offset=&limit=&order=&roles= - paginated messages
+func (h *LoggingHandler) getLogMessages(ctx *fasthttp.RequestCtx) {
+	id, ok := ctx.UserValue("id").(string)
+	if !ok || id == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "log id is required")
+		return
+	}
+	offset := 0
+	if v := string(ctx.QueryArgs().Peek("offset")); v != "" {
+		i, err := strconv.Atoi(v)
+		if err != nil || i < 0 {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid offset")
+			return
+		}
+		offset = i
+	}
+	limit := 20
+	if v := string(ctx.QueryArgs().Peek("limit")); v != "" {
+		i, err := strconv.Atoi(v)
+		if err != nil || i <= 0 {
+			SendError(ctx, fasthttp.StatusBadRequest, "invalid limit")
+			return
+		}
+		limit = min(i, 100)
+	}
+	order := string(ctx.QueryArgs().Peek("order"))
+	if order != "" && order != "asc" && order != "desc" {
+		SendError(ctx, fasthttp.StatusBadRequest, "invalid order")
+		return
+	}
+	var roles []string
+	if v := strings.TrimSpace(string(ctx.QueryArgs().Peek("roles"))); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			r := strings.TrimSpace(part)
+			if r == "" {
+				continue
+			}
+			if !slices.Contains([]string{"system", "user", "assistant", "tool", "reasoning"}, r) {
+				SendError(ctx, fasthttp.StatusBadRequest, "invalid roles")
+				return
+			}
+			if !slices.Contains(roles, r) {
+				roles = append(roles, r)
+			}
+		}
+		if len(roles) == 0 || len(roles) == 5 {
+			roles = nil
+		}
+	}
+	log, err := h.logManager.GetLogMessagesPayload(ctx, id)
+	if err != nil {
+		if errors.Is(err, logstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "log not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("failed to get log: %v", err))
+		return
+	}
+	var messages []json.RawMessage
+	var total int
+	if order == "desc" {
+		messages, total, err = logstore.SliceLogMessagesLatestFirstWithRoles(log, offset, limit, roles)
+	} else {
+		messages, total, err = logstore.SliceLogMessagesWithRoles(log, offset, limit, roles)
+	}
+	if err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
+		return
+	}
+	hasMore := offset+len(messages) < total
+	SendJSON(ctx, map[string]interface{}{
+		"messages": messages,
+		"offset":   offset,
+		"limit":    limit,
+		"total":    total,
+		"has_more": hasMore,
+	})
+}
+
+// getLogRaw handles GET /api/logs/{id}/raw - returns raw_request/raw_response + redaction_mapping
+func (h *LoggingHandler) getLogRaw(ctx *fasthttp.RequestCtx) {
+	id, ok := ctx.UserValue("id").(string)
+	if !ok || id == "" {
+		SendError(ctx, fasthttp.StatusBadRequest, "log id is required")
+		return
+	}
+	log, err := h.logManager.GetLog(ctx, id)
+	if err != nil {
+		if errors.Is(err, logstore.ErrNotFound) {
+			SendError(ctx, fasthttp.StatusNotFound, "log not found")
+			return
+		}
+		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("failed to get log: %v", err))
+		return
+	}
+	var mapping *schemas.RedactionMapsByPhase
+	if h.logRedactionMappingResolver != nil && log.RedactionMapping != "" {
+		m, err := h.logRedactionMappingResolver.ResolveLogRedactionMapping(ctx, log)
+		if err != nil {
+			logger.Error("failed to resolve redaction mapping for log %s: %v", id, err)
+		} else if m != nil && m.HasReplacements() {
+			mapping = m
+		}
+	}
+	SendJSON(ctx, map[string]interface{}{
+		"raw_request":       log.RawRequest,
+		"raw_response":      log.RawResponse,
+		"redaction_mapping": mapping,
+	})
 }
 
 // getLogsStats handles GET /api/logs/stats - Get statistics for logs with filtering

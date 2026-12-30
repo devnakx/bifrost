@@ -506,8 +506,8 @@ type Log struct {
 	Stream                  bool                 `gorm:"default:false" json:"stream"`                                                                // true if this was a streaming response
 	ContentSummary          string               `gorm:"type:text" json:"content_summary,omitempty"`                                                 // Full searchable text across input/output transcripts; searched by content_search and FTS
 	ListPreview             string               `gorm:"type:text" json:"list_preview,omitempty"`                                                    // Latest single message preview for log-list display
-	RawRequest              string               `gorm:"type:text" json:"raw_request"`                                                               // Populated when `send-back-raw-request` is on
-	RawResponse             string               `gorm:"type:text" json:"raw_response"`                                                              // Populated when `send-back-raw-response` is on
+	RawRequest              string               `gorm:"type:text" json:"raw_request,omitempty"`                                                         // Populated when `send-back-raw-request` is on
+	RawResponse             string               `gorm:"type:text" json:"raw_response,omitempty"`                                                        // Populated when `send-back-raw-response` is on
 	PassthroughRequestBody  string               `gorm:"type:text" json:"passthrough_request_body,omitempty"`                                        // Raw body for passthrough requests (UTF-8)
 	PassthroughResponseBody string               `gorm:"type:text" json:"passthrough_response_body,omitempty"`                                       // Raw body for passthrough responses (UTF-8)
 	RoutingEngineLogs       string               `gorm:"type:text" json:"routing_engine_logs,omitempty"`                                             // Formatted routing engine decision logs

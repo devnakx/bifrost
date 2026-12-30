@@ -888,6 +888,11 @@ func (m *timestampHintLogManager) GetLog(ctx context.Context, id string) (*logst
 	return &logstore.Log{ID: id}, nil
 }
 
+// GetLogDetail 是路由实际调用的瘦身读取，时间戳提示同样需要记录
+func (m *timestampHintLogManager) GetLogDetail(ctx context.Context, id string) (*logstore.Log, error) {
+	return m.GetLog(ctx, id)
+}
+
 // TestGetLogByIDTimestampHint covers #9316: the detail route forwards the row's
 // timestamp so a ClickHouse store can prune the lookup, and rejects a malformed one.
 func TestGetLogByIDTimestampHint(t *testing.T) {
@@ -1670,6 +1675,14 @@ func (m *dashboardLogManager) GetLog(ctx context.Context, id string) (*logstore.
 		return nil, logstore.ErrNotFound
 	}
 	return nil, nil
+}
+
+func (m *dashboardLogManager) GetLogDetail(ctx context.Context, id string) (*logstore.Log, error) {
+	return m.GetLog(ctx, id)
+}
+
+func (m *dashboardLogManager) GetLogMessagesPayload(ctx context.Context, id string) (*logstore.Log, error) {
+	return m.GetLog(ctx, id)
 }
 
 // Search implements the test double used by logging handler tests.

@@ -8307,3 +8307,42 @@ func BenchmarkApplyServedTierToEntry(b *testing.B) {
 		})
 	}
 }
+
+type messagesProjFakeStore struct {
+	logstore.LogStore
+	projCalls, findCalls int
+	row                  *logstore.Log
+}
+
+func (f *messagesProjFakeStore) FindByID(_ context.Context, _ string) (*logstore.Log, error) {
+	f.findCalls++
+	return f.row, nil
+}
+
+func (f *messagesProjFakeStore) FindByIDMessagesProjection(_ context.Context, _ string) (*logstore.Log, error) {
+	f.projCalls++
+	return f.row, nil
+}
+
+func TestGetLogMessagesPayload(t *testing.T) {
+	want := &logstore.Log{ID: "m1"}
+	fast := &messagesProjFakeStore{row: want}
+	pFast := &LoggerPlugin{store: fast}
+	got, err := pFast.GetLogMessagesPayload(context.Background(), "m1")
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, 1, fast.projCalls)
+	require.Equal(t, 0, fast.findCalls)
+
+	mgr := &PluginLogManager{plugin: pFast}
+	got, err = mgr.GetLogMessagesPayload(context.Background(), "m1")
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, 2, fast.projCalls)
+
+	fb := &struct{ logstore.LogStore }{LogStore: &messagesProjFakeStore{row: want}}
+	pFb := &LoggerPlugin{store: fb}
+	got, err = pFb.GetLogMessagesPayload(context.Background(), "m1")
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
