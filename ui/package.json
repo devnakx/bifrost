@@ -110,7 +110,7 @@
 		"esbuild": "0.28.1",
 		"follow-redirects": "1.16.2",
 		"parse5": "8.1.1",
-		"seroval": "1.6.11",
+		"seroval": "1.9.5",
 		"tar": "7.5.3",
 		"tinypool": "2.1.2",
 		"zod": "$zod"
