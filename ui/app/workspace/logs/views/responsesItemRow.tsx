@@ -244,9 +244,9 @@ export function CollapsibleCode({
 	return (
 		<>
 			{mono ? (
-				<pre className="font-mono text-[12.5px] leading-[1.6] break-words whitespace-pre-wrap">{shown.join("\n")}</pre>
+				<pre className="font-mono text-[12.5px] leading-[1.6] break-all whitespace-pre-wrap">{shown.join("\n")}</pre>
 			) : (
-				<div className="text-[13px] leading-relaxed break-words whitespace-pre-wrap">{shown.join("\n")}</div>
+				<div className="text-[13px] leading-relaxed break-all whitespace-pre-wrap">{shown.join("\n")}</div>
 			)}
 			{hasMore && (
 				<div className="mt-1.5 flex items-center justify-between">
