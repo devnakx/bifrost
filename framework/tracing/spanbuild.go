@@ -109,7 +109,7 @@ func buildRequestSide(d *schemas.LLMSpanData, req *schemas.BifrostRequest, opts 
 			return
 		}
 		d.Embedding = r.Params
-		d.EmbeddingInput = r.Input
+		d.EmbeddingInput = schemas.EmbeddingInput(r.Input)
 		if r.Params != nil {
 			d.Extra = mergeExtraParams(d.Extra, r.Params.ExtraParams)
 		}

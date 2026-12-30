@@ -180,7 +180,7 @@ func (d *LLMSpanData) appendEmbeddingRequest(attrs map[string]any) {
 		}
 	}
 	in := d.EmbeddingInput
-	if in == nil {
+	if len(in) == 0 {
 		return
 	}
 	// Text wins over token IDs, matching the one-of the old flat input expressed.
