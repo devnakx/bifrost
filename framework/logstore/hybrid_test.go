@@ -1423,7 +1423,7 @@ func TestHybrid_MetadataIsRetainedInDBAndWrittenToObjectPayload(t *testing.T) {
 	assert.Equal(t, "payments", found.MetadataParsed["team"])
 }
 
-func TestHybrid_ContentSummaryIsInputOnly(t *testing.T) {
+func TestHybrid_ContentSummaryUsesLastTextMessage(t *testing.T) {
 	hybrid, inner, _ := newTestHybrid(t)
 	defer hybrid.Close(context.Background())
 	ctx := context.Background()
@@ -1447,16 +1447,19 @@ func TestHybrid_ContentSummaryIsInputOnly(t *testing.T) {
 	require.NoError(t, entry.SerializeFields())
 	require.NoError(t, hybrid.CreateIfNotExists(ctx, entry))
 
-	// Read from inner DB to check content_summary.
+	// Read from inner DB to check the split columns: content_summary holds the
+	// full text, list_preview holds the last message.
 	dbLog, err := inner.FindByID(ctx, "summary-1")
 	require.NoError(t, err)
-	assert.Contains(t, dbLog.ContentSummary, "capital of France")
-	assert.NotContains(t, dbLog.ContentSummary, "Paris", "content_summary should not contain output text")
+	assert.Contains(t, dbLog.ContentSummary, inputText)
+	assert.Contains(t, dbLog.ContentSummary, outputText)
+	assert.Equal(t, outputText, dbLog.ListPreview)
 }
 
-// An agent-loop request whose history has no user text keeps the latest tool
-// result as its list preview instead of an empty summary.
-func TestHybrid_ContentSummaryFallsBackToToolResult(t *testing.T) {
+// An agent-loop request whose history has no user text shows the tool
+// placeholder as its list preview, while the tool result stays searchable in
+// content_summary.
+func TestHybrid_ListPreviewFallsBackToToolPlaceholder(t *testing.T) {
 	hybrid, inner, _ := newTestHybrid(t)
 	defer hybrid.Close(context.Background())
 	ctx := context.Background()
@@ -1481,7 +1484,8 @@ func TestHybrid_ContentSummaryFallsBackToToolResult(t *testing.T) {
 
 	dbLog, err := inner.FindByID(ctx, "summary-tool-1")
 	require.NoError(t, err)
-	assert.Equal(t, toolResult, dbLog.ContentSummary)
+	assert.Equal(t, toolListPreviewPlaceholder, dbLog.ListPreview)
+	assert.Contains(t, dbLog.ContentSummary, toolResult)
 }
 
 func TestHybrid_ResponsesInputHistoryPreservesLastUserMessage(t *testing.T) {
@@ -1696,9 +1700,9 @@ func TestHybrid_TokenUsageSummaryForListPreview(t *testing.T) {
 func TestHybrid_SpeechInputSummaryForListPreview(t *testing.T) {
 	// /audio/speech (TTS) requests carry their text in speech_input, which is
 	// offloaded to object storage and cleared from the DB row. The DB must still
-	// retain a content_summary so the log list renders the text instead of "-"
-	// (the UI uses content_summary as its display fallback once payload fields
-	// are offloaded). Same gap exists for responses/image/video inputs.
+	// retain a list_preview so the log list renders the text instead of "-"
+	// (the UI reads list_preview first and content_summary as fallback once
+	// payload fields are offloaded). Same gap exists for responses/image/video inputs.
 	hybrid, inner, _ := newTestHybrid(t)
 	defer hybrid.Close(context.Background())
 	ctx := context.Background()
@@ -1718,7 +1722,7 @@ func TestHybrid_SpeechInputSummaryForListPreview(t *testing.T) {
 	waitForOffload(t, inner, "speech-1")
 
 	// speech_input is offloaded to S3 and cleared from the DB row, but the
-	// content_summary fallback retains the text for the list preview.
+	// list_preview column retains the text for the list display.
 	dbLog, err := inner.FindByID(ctx, "speech-1")
 	require.NoError(t, err)
 	assert.Empty(t, dbLog.SpeechInput, "speech_input should be offloaded to object storage")

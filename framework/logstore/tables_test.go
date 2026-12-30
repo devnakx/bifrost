@@ -279,6 +279,75 @@ func TestDeserializeFieldsCostBreakdownFromColumns(t *testing.T) {
 	assert.Nil(t, log.CostBreakdown.InputCostDetails)
 }
 
+// TestSerializeFieldsContentSummaryPrefersLastAssistantOverSystem 锁住双列语义：
+// content_summary 存全量可搜索文本（含 system 指令），list_preview 取末条
+// assistant 输出且不受 system/developer 污染，无输出时回退末条真实 user 并跳过合成注入。
+func TestSerializeFieldsContentSummaryPrefersLastAssistantOverSystem(t *testing.T) {
+	msgType := schemas.ResponsesMessageTypeMessage
+	systemRole := schemas.ResponsesInputMessageRoleSystem
+	userRole := schemas.ResponsesInputMessageRoleUser
+	assistantRole := schemas.ResponsesInputMessageRoleAssistant
+	systemText := "You are Codex, an agent based on GPT-5"
+	userText := "做一个 logo"
+	assistantText := "已生成蓝色风格 Logo"
+
+	log := &Log{
+		ResponsesInputHistoryParsed: []schemas.ResponsesMessage{
+			{Type: &msgType, Role: &systemRole, Content: &schemas.ResponsesMessageContent{ContentStr: &systemText}},
+			{Type: &msgType, Role: &userRole, Content: &schemas.ResponsesMessageContent{ContentStr: &userText}},
+		},
+		ResponsesOutputParsed: []schemas.ResponsesMessage{
+			{Type: &msgType, Role: &assistantRole, Content: &schemas.ResponsesMessageContent{ContentStr: &assistantText}},
+		},
+	}
+	require.NoError(t, log.SerializeFields())
+	assert.Contains(t, log.ContentSummary, userText)
+	assert.Contains(t, log.ContentSummary, assistantText)
+	assert.Equal(t, assistantText, log.ListPreview)
+	assert.NotContains(t, log.ListPreview, "You are Codex")
+}
+
+// TestSerializeFieldsContentSummarySkipsSyntheticUserInput 锁住合成注入回退：
+// 无 assistant 输出时 list_preview 取末条真实 user，跳过 <environment_context>
+// 等合成文本；content_summary 仍存全量。
+func TestSerializeFieldsContentSummarySkipsSyntheticUserInput(t *testing.T) {
+	msgType := schemas.ResponsesMessageTypeMessage
+	userRole := schemas.ResponsesInputMessageRoleUser
+	synthetic := "<environment_context>codex injected context</environment_context>"
+	realUser := "补全三视图"
+
+	log := &Log{
+		ResponsesInputHistoryParsed: []schemas.ResponsesMessage{
+			{Type: &msgType, Role: &userRole, Content: &schemas.ResponsesMessageContent{ContentStr: &synthetic}},
+			{Type: &msgType, Role: &userRole, Content: &schemas.ResponsesMessageContent{ContentStr: &realUser}},
+		},
+	}
+	require.NoError(t, log.SerializeFields())
+	assert.Contains(t, log.ContentSummary, realUser)
+	assert.Equal(t, realUser, log.ListPreview)
+	assert.NotContains(t, log.ListPreview, "environment_context")
+}
+
+// TestSerializeFieldsContentSummaryPrefersLatestReasoning 锁住三者平等取最新：
+// 输出数组中推理排在 assistant 文本之后时，list_preview 统一为 Reasoning...
+// 占位而非真实摘要；content_summary 含双段全量。
+func TestSerializeFieldsContentSummaryPrefersLatestReasoning(t *testing.T) {
+	assistantRole := schemas.ResponsesInputMessageRoleAssistant
+	assistantText := "已生成蓝色风格 Logo"
+	reasoningText := "正在检查三视图的投影关系"
+
+	log := &Log{
+		ResponsesOutputParsed: []schemas.ResponsesMessage{
+			{Type: schemas.Ptr(schemas.ResponsesMessageTypeMessage), Role: &assistantRole, Content: &schemas.ResponsesMessageContent{ContentStr: &assistantText}},
+			{Type: schemas.Ptr(schemas.ResponsesMessageTypeReasoning), ResponsesReasoning: &schemas.ResponsesReasoning{Summary: []schemas.ResponsesReasoningSummary{{Text: reasoningText}}}},
+		},
+	}
+	require.NoError(t, log.SerializeFields())
+	assert.Contains(t, log.ContentSummary, assistantText)
+	assert.Contains(t, log.ContentSummary, reasoningText)
+	assert.Equal(t, reasoningListPreviewPlaceholder, log.ListPreview)
+}
+
 // TestDeserializeFieldsCostBreakdownNilWhenNoCost: a row with no cost gets no
 // cost_breakdown, so the field tracks the scalar cost field.
 func TestDeserializeFieldsCostBreakdownNilWhenNoCost(t *testing.T) {

@@ -159,6 +159,7 @@ func putRowFields(payload map[string]string, l *Log) {
 	putIfPresent(payload, "attempt_trail", &l.AttemptTrail)
 	putIfPresent(payload, "overhead_breakdown", &l.OverheadBreakdown)
 	putIfPresent(payload, "content_summary", &l.ContentSummary)
+	putIfPresent(payload, "list_preview", &l.ListPreview)
 	putIfPresent(payload, "batch_debug", &l.BatchDebug)
 	putIfPresent(payload, "video_debug", &l.VideoDebug)
 	putFloatIfPresent(payload, "complexity_score", l.ComplexityScore)

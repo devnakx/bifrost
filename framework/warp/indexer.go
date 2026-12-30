@@ -698,18 +698,15 @@ func conversationUserTexts(entry *logstore.Log) (opening, last string) {
 		}
 	}
 	if len(turns) == 0 {
-		// User turns that were all setup have nothing to give: the stored
-		// preview is that same setup, capped short enough to cut an envelope
-		// before it closes. Only when the history was not kept, or a list row
-		// kept just its last element and that was not a user turn, is the
-		// preview all there is.
 		if sawUser {
 			return "", ""
 		}
-		last = userTurnText(entry.BuildInputContentSummary(), codex)
-		if last == "" {
-			last = summaryTurnText(entry.ContentSummary, codex)
-		}
+		// The history was not kept, or held nothing of the person's: the
+		// stored full-text summary is all there is. The input summary is not
+		// read here: it holds the latest readable message, which may be the
+		// assistant's answer, and the person's side is what a topic is filed
+		// under.
+		last = summaryTurnText(entry.ContentSummary, codex)
 		return "", last
 	}
 	last = turns[len(turns)-1]

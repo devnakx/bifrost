@@ -441,6 +441,7 @@ func MergePayloadFromJSON(l *Log, data []byte) error {
 	// reflects the correct data from object storage, not a potentially
 	// corrupted DB value (e.g. from client/server encoding mismatch).
 	l.ContentSummary = l.BuildContentSummary()
+	l.ListPreview = truncateRunes(l.BuildInputContentSummary(), maxListPreviewChars)
 	return nil
 }
 
@@ -761,57 +762,119 @@ func buildMCPToolInputPreview(l *MCPToolLog) string {
 	return ""
 }
 
-// BuildInputContentSummary extracts the last user message text from input fields.
-// This is used in hybrid mode for the content_summary column, which powers
-// full-text search and serves as a display fallback in the log list table.
-// Only the last message is kept — the full conversation history lives in
-// object storage and is merged back on FindByID.
-func (l *Log) BuildInputContentSummary() string {
-	// Chat completions: last user message
-	if idx := findLastUserMessageIndex(l.InputHistoryParsed); idx >= 0 {
-		if text := extractChatMessageText(&l.InputHistoryParsed[idx]); text != "" {
-			return text
-		}
-	}
+// reasoningListPreviewPlaceholder 是列表预览列中推理消息的统一占位：
+// 只要最新一条是推理消息（即使无摘要文本、有加密 reasoning 也算），
+// list_preview 都返回该占位；原文仍保留在 content_summary 全文列供搜索。
+const reasoningListPreviewPlaceholder = "Reasoning..."
 
-	// Responses API: last user message
-	for i := len(l.ResponsesInputHistoryParsed) - 1; i >= 0; i-- {
-		if l.ResponsesInputHistoryParsed[i].Role != nil && *l.ResponsesInputHistoryParsed[i].Role == schemas.ResponsesInputMessageRoleUser {
-			if text := extractResponsesMessageText(&l.ResponsesInputHistoryParsed[i]); text != "" {
+// toolListPreviewPlaceholder 是列表预览列中 agent 工具循环的统一占位：
+// 没有可读的 user/assistant 文本，但历史里有工具结果或工具调用时返回该占位；
+// 原文仍保留在 content_summary 全文列供搜索
+const toolListPreviewPlaceholder = "Calling Tool..."
+
+// hasChatReasoning 判定 Chat 消息是否存在推理内容
+func hasChatReasoning(msg *schemas.ChatMessage) bool {
+	if msg == nil || msg.ChatAssistantMessage == nil {
+		return false
+	}
+	if msg.Reasoning != nil && strings.TrimSpace(*msg.Reasoning) != "" {
+		return true
+	}
+	return len(msg.ReasoningDetails) > 0
+}
+
+// hasResponsesReasoning 判定 Responses 消息是否存在推理内容
+func hasResponsesReasoning(msg *schemas.ResponsesMessage) bool {
+	if msg == nil {
+		return false
+	}
+	if msg.Type != nil && *msg.Type == schemas.ResponsesMessageTypeReasoning && msg.ResponsesReasoning == nil {
+		return true
+	}
+	if msg.ResponsesReasoning == nil {
+		return false
+	}
+	if len(msg.ResponsesReasoning.Summary) > 0 {
+		return true
+	}
+	return msg.ResponsesReasoning.EncryptedContent != nil && strings.TrimSpace(*msg.ResponsesReasoning.EncryptedContent) != ""
+}
+
+// BuildInputContentSummary 提取最新一条可读消息，作为列表预览
+// user/assistant 文本与推理三者优先级平等，按请求原始顺序返回最新一条可读消息：
+// 最后有 user 文本就显示 user，最后有 assistant 文本就显示 assistant，最后是推理消息
+// 则统一返回 reasoningListPreviewPlaceholder 占位（不再返回真实推理摘要文本）
+func (l *Log) BuildInputContentSummary() string {
+	// Chat 形状：输入历史 + 单条输出，输出在时间上最晚。倒序扫描，
+	// 同一条消息内正文晚于推理，先判正文再判推理。
+	if len(l.InputHistoryParsed) > 0 || l.OutputMessageParsed != nil {
+		if l.OutputMessageParsed != nil {
+			if text := extractChatMessageText(l.OutputMessageParsed); text != "" {
 				return text
 			}
+			if hasChatReasoning(l.OutputMessageParsed) {
+				return reasoningListPreviewPlaceholder
+			}
+		}
+		for i := len(l.InputHistoryParsed) - 1; i >= 0; i-- {
+			msg := &l.InputHistoryParsed[i]
+			if msg.Role == schemas.ChatMessageRoleUser || msg.Role == schemas.ChatMessageRoleAssistant {
+				if text := extractChatMessageText(msg); text != "" {
+					return text
+				}
+			}
+			if hasChatReasoning(msg) {
+				return reasoningListPreviewPlaceholder
+			}
+		}
+		// 无 user/assistant 文本的 agent 循环：统一返回工具执行占位，不泄漏工具结果与参数
+		if hasChatToolActivity(l.InputHistoryParsed) {
+			return toolListPreviewPlaceholder
 		}
 	}
 
-	// Agent loops: no user text, so show the latest tool result or tool call.
-	if text := lastChatToolSummary(l.InputHistoryParsed); text != "" {
-		return text
-	}
-	if text := lastResponsesToolSummary(l.ResponsesInputHistoryParsed); text != "" {
-		return text
+	// Responses 形状：输入历史 + 输出数组，输出在时间上最晚。倒序扫描，
+	// 同一条消息内正文晚于推理，先判正文再判推理。
+	if len(l.ResponsesInputHistoryParsed) > 0 || len(l.ResponsesOutputParsed) > 0 {
+		for i := len(l.ResponsesOutputParsed) - 1; i >= 0; i-- {
+			msg := &l.ResponsesOutputParsed[i]
+			if text := responsesReadableText(msg); text != "" {
+				return text
+			}
+			if hasResponsesReasoning(msg) {
+				return reasoningListPreviewPlaceholder
+			}
+		}
+		for i := len(l.ResponsesInputHistoryParsed) - 1; i >= 0; i-- {
+			msg := &l.ResponsesInputHistoryParsed[i]
+			if text := responsesReadableText(msg); text != "" {
+				return text
+			}
+			if hasResponsesReasoning(msg) {
+				return reasoningListPreviewPlaceholder
+			}
+		}
+		// 无 user/assistant 文本的 agent 循环：统一返回工具执行占位，不泄漏工具结果与参数
+		if hasResponsesToolActivity(l.ResponsesInputHistoryParsed) {
+			return toolListPreviewPlaceholder
+		}
 	}
 
-	// Speech input
+	// Speech 输入
 	if l.SpeechInputParsed != nil && l.SpeechInputParsed.Input != "" {
 		return l.SpeechInputParsed.Input
 	}
 
-	// Image generation input prompt
+	// 图像/视频等其他输入
 	if l.ImageGenerationInputParsed != nil && l.ImageGenerationInputParsed.Prompt != "" {
 		return l.ImageGenerationInputParsed.Prompt
 	}
-
-	// Image edit input prompt
 	if l.ImageEditInputParsed != nil && l.ImageEditInputParsed.Prompt != "" {
 		return l.ImageEditInputParsed.Prompt
 	}
-
-	// Video generation input prompt
 	if l.VideoGenerationInputParsed != nil && l.VideoGenerationInputParsed.Prompt != "" {
 		return l.VideoGenerationInputParsed.Prompt
 	}
-
-	// Video edit input prompt
 	if l.VideoEditInputParsed != nil && l.VideoEditInputParsed.Prompt != "" {
 		return l.VideoEditInputParsed.Prompt
 	}
@@ -819,91 +882,86 @@ func (l *Log) BuildInputContentSummary() string {
 	return ""
 }
 
-// formatToolCall renders a tool call as "name(args)", or just "name" when the
-// arguments are empty.
-func formatToolCall(b *strings.Builder, name, args string) {
-	if name == "" {
-		return
+func responsesReadableText(msg *schemas.ResponsesMessage) string {
+	if msg.Role != nil && *msg.Role != schemas.ResponsesInputMessageRoleUser && *msg.Role != schemas.ResponsesInputMessageRoleAssistant {
+		return ""
 	}
-	if b.Len() > 0 {
-		b.WriteByte('\n')
+	text := extractResponsesMessageText(msg)
+	if text == "" {
+		return ""
 	}
-	b.WriteString(name)
-	if args = strings.TrimSpace(args); args != "" {
-		b.WriteByte('(')
-		b.WriteString(args)
-		b.WriteByte(')')
+	if msg.Role != nil && *msg.Role == schemas.ResponsesInputMessageRoleUser && isSyntheticResponsesUserText(text) {
+		return ""
 	}
+	return text
 }
 
-// lastChatToolSummary returns the text of the last tool result, or the
-// "name(args)" calls of the last assistant message that carries tool calls,
-// whichever comes later in the history.
-func lastChatToolSummary(msgs []schemas.ChatMessage) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
+// hasChatToolActivity 判定 Chat 历史是否含有内容的工具结果，或带名称的 assistant 工具调用（含 custom tool）
+func hasChatToolActivity(msgs []schemas.ChatMessage) bool {
+	for i := range msgs {
 		msg := &msgs[i]
 		if msg.Role == schemas.ChatMessageRoleTool {
-			if text := extractChatMessageText(msg); text != "" {
-				return text
+			if extractChatMessageText(msg) != "" {
+				return true
 			}
 			continue
 		}
-		if msg.Role != schemas.ChatMessageRoleAssistant || msg.ChatAssistantMessage == nil || len(msg.ToolCalls) == 0 {
+		if msg.Role != schemas.ChatMessageRoleAssistant || msg.ChatAssistantMessage == nil {
 			continue
 		}
-		var b strings.Builder
 		for _, tc := range msg.ToolCalls {
-			if tc.Custom != nil && tc.Custom.Name != nil {
-				formatToolCall(&b, *tc.Custom.Name, tc.Custom.Input)
-			} else if tc.Function.Name != nil {
-				formatToolCall(&b, *tc.Function.Name, tc.Function.Arguments)
+			if tc.Function.Name != nil && *tc.Function.Name != "" {
+				return true
 			}
-		}
-		if b.Len() > 0 {
-			return b.String()
+			if tc.Custom != nil && tc.Custom.Name != nil && *tc.Custom.Name != "" {
+				return true
+			}
 		}
 	}
-	return ""
+	return false
 }
 
-// lastResponsesToolSummary mirrors lastChatToolSummary for Responses API
-// function_call and function_call_output items.
-func lastResponsesToolSummary(msgs []schemas.ResponsesMessage) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
+// isSyntheticResponsesUserText 判断 Codex 合成注入的 user 文本
+func isSyntheticResponsesUserText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "<environment_context>") {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "# AGENTS.md") {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "<skills_instructions>") {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "<app-context>") {
+		return true
+	}
+	return false
+}
+
+// hasResponsesToolActivity 与 hasChatToolActivity 对应，判定 Responses 历史是否含
+// 有内容的 tool 输出（function_call_output / custom_tool_call_output）或带名称的工具调用
+func hasResponsesToolActivity(msgs []schemas.ResponsesMessage) bool {
+	for i := range msgs {
 		msg := &msgs[i]
 		if msg.Type == nil || msg.ResponsesToolMessage == nil {
 			continue
 		}
 		switch *msg.Type {
 		case schemas.ResponsesMessageTypeFunctionCallOutput, schemas.ResponsesMessageTypeCustomToolCallOutput:
-			if text := extractResponsesToolOutputText(msg.Output); text != "" {
-				return text
+			if extractResponsesToolOutputText(msg.Output) != "" {
+				return true
 			}
-		case schemas.ResponsesMessageTypeCustomToolCall:
-			if msg.Name == nil || msg.ResponsesCustomToolCall == nil {
-				continue
-			}
-			var b strings.Builder
-			formatToolCall(&b, *msg.Name, msg.ResponsesCustomToolCall.Input)
-			if b.Len() > 0 {
-				return b.String()
-			}
-		case schemas.ResponsesMessageTypeFunctionCall:
-			if msg.Name == nil {
-				continue
-			}
-			args := ""
-			if msg.Arguments != nil {
-				args = *msg.Arguments
-			}
-			var b strings.Builder
-			formatToolCall(&b, *msg.Name, args)
-			if b.Len() > 0 {
-				return b.String()
+		case schemas.ResponsesMessageTypeCustomToolCall, schemas.ResponsesMessageTypeFunctionCall:
+			if msg.Name != nil && *msg.Name != "" {
+				return true
 			}
 		}
 	}
-	return ""
+	return false
 }
 
 // extractResponsesToolOutputText returns a function_call_output's string

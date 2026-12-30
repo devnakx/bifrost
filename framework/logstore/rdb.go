@@ -2154,7 +2154,9 @@ func (s *RDBLogStore) listSelectColumns() string {
 		// The full error is still served by the detail endpoint (GetLog / GET /api/logs/{id}).
 		// Only guardrail blocks, whose errors are bounded, are listed (see below).
 		"latency", "upstream_latency", "overhead_latency", "token_usage", "cost", "status", "stream", "stop_reason",
-		fmt.Sprintf("substr(content_summary, 1, %d) AS content_summary", MaxContentSummaryBytes),
+		// 列表行携带最新一条预览，截断 128；全量可搜索文本保留在存储列，
+		// 由 content_search 直接过滤，不进入投影
+		fmt.Sprintf("substr(list_preview, 1, %d) AS list_preview", maxListPreviewChars),
 		"metadata", "safeguards",
 		"batch_debug",
 		// video_debug tells a settled video's aggregate cost row apart from the

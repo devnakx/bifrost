@@ -504,7 +504,8 @@ type Log struct {
 	StopReason              *string              `gorm:"type:varchar(50);index:idx_logs_stop_reason" json:"stop_reason,omitempty"`                   // Why the model stopped: "stop", "length", "content_filter", "tool_calls", etc.
 	ErrorDetails            string               `gorm:"type:text" json:"-"`                                                                         // JSON serialized *schemas.BifrostError
 	Stream                  bool                 `gorm:"default:false" json:"stream"`                                                                // true if this was a streaming response
-	ContentSummary          string               `gorm:"type:text" json:"content_summary,omitempty"`                                                 // Last user message preview; UI log-list display fallback when payload fields are offloaded to object storage
+	ContentSummary          string               `gorm:"type:text" json:"content_summary,omitempty"`                                                 // Full searchable text across input/output transcripts; searched by content_search and FTS
+	ListPreview             string               `gorm:"type:text" json:"list_preview,omitempty"`                                                    // Latest single message preview for log-list display
 	RawRequest              string               `gorm:"type:text" json:"raw_request"`                                                               // Populated when `send-back-raw-request` is on
 	RawResponse             string               `gorm:"type:text" json:"raw_response"`                                                              // Populated when `send-back-raw-response` is on
 	PassthroughRequestBody  string               `gorm:"type:text" json:"passthrough_request_body,omitempty"`                                        // Raw body for passthrough requests (UTF-8)
@@ -1186,10 +1187,18 @@ func (l *Log) SerializeFields() error {
 		}
 	}
 
-	// Build content summary for search.
-	// Skip if already set (e.g., by the hybrid log store which builds input-only summaries).
+	// content_summary 存全量可搜索文本，已有值则跳过
 	if l.ContentSummary == "" {
 		l.ContentSummary = l.BuildContentSummary()
+	}
+
+	// list_preview 存最新一条预览，已有值则跳过，未命中 input-only 再回退全量摘要
+	if l.ListPreview == "" {
+		if s := l.BuildInputContentSummary(); s != "" {
+			l.ListPreview = truncateRunes(s, maxListPreviewChars)
+		} else {
+			l.ListPreview = truncateRunes(l.BuildContentSummary(), maxListPreviewChars)
+		}
 	}
 
 	return nil
@@ -1546,7 +1555,7 @@ func (l *Log) DeserializeFields() error {
 	// Hybrid log store offloads token_usage to object storage but keeps denormalized
 	// prompt/completion/total/cached columns in the DB for analytics. Rebuild the virtual
 	// field so list APIs and the UI can render tokens without hydrating from S3 —
-	// same role content_summary plays for message previews. Only the cached-read total
+	// same role list_preview plays for message previews. Only the cached-read total
 	// is denormalized; the cache-write total, the 5m/1h split, and richer details such
 	// as completion_tokens_details live solely in the offloaded payload and are restored
 	// on detail reads that hydrate from object storage.

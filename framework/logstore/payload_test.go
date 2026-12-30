@@ -145,20 +145,135 @@ func TestClearPayload_DoesNotTouchIndexFields(t *testing.T) {
 	assert.Empty(t, log.InputHistory)
 }
 
-func TestBuildInputContentSummary(t *testing.T) {
-	content := "What is the weather?"
-	log := &Log{
-		InputHistoryParsed: []schemas.ChatMessage{
-			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: &content}},
+func TestBuildInputContentSummaryUsesLastTextMessage(t *testing.T) {
+	chatUser := "What is the weather?"
+	chatAssistant := "It's sunny"
+	chatHistoryAssistant := "Earlier assistant answer"
+	responsesUser := "生成一张图"
+	responsesAssistant := "图片已生成"
+	responsesReasoning := "正在处理图片"
+
+	tests := []struct {
+		name string
+		log  Log
+		want string
+	}{
+		{
+			name: "chat output assistant is later than input user",
+			log: Log{
+				InputHistoryParsed: []schemas.ChatMessage{
+					{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: &chatUser}},
+				},
+				OutputMessageParsed: &schemas.ChatMessage{
+					Role:    schemas.ChatMessageRoleAssistant,
+					Content: &schemas.ChatMessageContent{ContentStr: &chatAssistant},
+				},
+			},
+			want: chatAssistant,
 		},
-		OutputMessageParsed: &schemas.ChatMessage{
-			Content: &schemas.ChatMessageContent{ContentStr: strPtr("It's sunny")},
+		{
+			name: "last assistant in chat history beats earlier user",
+			log: Log{
+				InputHistoryParsed: []schemas.ChatMessage{
+					{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: &chatUser}},
+					{Role: schemas.ChatMessageRoleAssistant, Content: &schemas.ChatMessageContent{ContentStr: &chatHistoryAssistant}},
+				},
+			},
+			want: chatHistoryAssistant,
+		},
+		{
+			name: "responses output assistant is later than input user",
+			log: Log{
+				ResponsesInputHistoryParsed: []schemas.ResponsesMessage{responsesMessage(schemas.ResponsesInputMessageRoleUser, responsesUser)},
+				ResponsesOutputParsed:       []schemas.ResponsesMessage{responsesMessage(schemas.ResponsesInputMessageRoleAssistant, responsesAssistant)},
+			},
+			want: responsesAssistant,
+		},
+		{
+			name: "last assistant in responses history beats earlier user",
+			log: Log{
+				ResponsesInputHistoryParsed: []schemas.ResponsesMessage{
+					responsesMessage(schemas.ResponsesInputMessageRoleUser, responsesUser),
+					responsesMessage(schemas.ResponsesInputMessageRoleAssistant, responsesAssistant),
+				},
+			},
+			want: responsesAssistant,
+		},
+		{
+			name: "reasoning is fallback when no user or assistant text exists",
+			log: Log{
+				ResponsesOutputParsed: []schemas.ResponsesMessage{{
+					Type:               schemas.Ptr(schemas.ResponsesMessageTypeReasoning),
+					ResponsesReasoning: &schemas.ResponsesReasoning{Summary: []schemas.ResponsesReasoningSummary{{Text: responsesReasoning}}},
+				}},
+			},
+			want: reasoningListPreviewPlaceholder,
+		},
+		{
+			name: "later reasoning beats earlier assistant text",
+			log: Log{
+				ResponsesOutputParsed: []schemas.ResponsesMessage{
+					responsesMessage(schemas.ResponsesInputMessageRoleAssistant, responsesAssistant),
+					{
+						Type:               schemas.Ptr(schemas.ResponsesMessageTypeReasoning),
+						ResponsesReasoning: &schemas.ResponsesReasoning{Summary: []schemas.ResponsesReasoningSummary{{Text: responsesReasoning}}},
+					},
+				},
+			},
+			want: reasoningListPreviewPlaceholder,
+		},
+		{
+			name: "later assistant text beats earlier reasoning",
+			log: Log{
+				ResponsesOutputParsed: []schemas.ResponsesMessage{
+					{
+						Type:               schemas.Ptr(schemas.ResponsesMessageTypeReasoning),
+						ResponsesReasoning: &schemas.ResponsesReasoning{Summary: []schemas.ResponsesReasoningSummary{{Text: responsesReasoning}}},
+					},
+					responsesMessage(schemas.ResponsesInputMessageRoleAssistant, responsesAssistant),
+				},
+			},
+			want: responsesAssistant,
+		},
+		{
+			name: "later output reasoning beats earlier input user text",
+			log: Log{
+				ResponsesInputHistoryParsed: []schemas.ResponsesMessage{responsesMessage(schemas.ResponsesInputMessageRoleUser, responsesUser)},
+				ResponsesOutputParsed: []schemas.ResponsesMessage{{
+					Type:               schemas.Ptr(schemas.ResponsesMessageTypeReasoning),
+					ResponsesReasoning: &schemas.ResponsesReasoning{Summary: []schemas.ResponsesReasoningSummary{{Text: responsesReasoning}}},
+				}},
+			},
+			want: reasoningListPreviewPlaceholder,
 		},
 	}
 
-	summary := log.BuildInputContentSummary()
-	assert.Contains(t, summary, "What is the weather?")
-	assert.NotContains(t, summary, "It's sunny", "BuildInputContentSummary should not include output")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.log.BuildInputContentSummary())
+		})
+	}
+}
+
+func TestBuildInputContentSummaryEncryptedOnlyReasoningReturnsPlaceholder(t *testing.T) {
+	encrypted := "enc-bytes"
+	chatLog := Log{
+		OutputMessageParsed: &schemas.ChatMessage{
+			Role: schemas.ChatMessageRoleAssistant,
+			ChatAssistantMessage: &schemas.ChatAssistantMessage{
+				ReasoningDetails: []schemas.ChatReasoningDetails{{Index: 0, Type: schemas.BifrostReasoningDetailsTypeEncrypted, Data: &encrypted}},
+			},
+		},
+	}
+	assert.Equal(t, reasoningListPreviewPlaceholder, chatLog.BuildInputContentSummary())
+
+	responsesLog := Log{
+		ResponsesOutputParsed: []schemas.ResponsesMessage{{
+			Type:               schemas.Ptr(schemas.ResponsesMessageTypeReasoning),
+			ResponsesReasoning: &schemas.ResponsesReasoning{EncryptedContent: &encrypted},
+		}},
+	}
+	assert.Equal(t, reasoningListPreviewPlaceholder, responsesLog.BuildInputContentSummary())
 }
 
 func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
@@ -184,7 +299,15 @@ func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
 				{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: &system}},
 				{Role: schemas.ChatMessageRoleTool, Content: &schemas.ChatMessageContent{ContentStr: &toolResult}, ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: &callID}},
 			}},
-			want: toolResult,
+			want: toolListPreviewPlaceholder,
+		},
+		{
+			name: "chat user text beats earlier tool result",
+			log: &Log{InputHistoryParsed: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleTool, Content: &schemas.ChatMessageContent{ContentStr: &toolResult}, ChatToolMessage: &schemas.ChatToolMessage{ToolCallID: &callID}},
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: &system}},
+			}},
+			want: system,
 		},
 		{
 			name: "chat assistant tool call",
@@ -194,14 +317,14 @@ func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
 					{Function: schemas.ChatAssistantMessageToolCallFunction{Name: &toolName, Arguments: args}},
 				}}},
 			}},
-			want: toolName + "(" + args + ")",
+			want: toolListPreviewPlaceholder,
 		},
 		{
 			name: "responses function call",
 			log: &Log{ResponsesInputHistoryParsed: []schemas.ResponsesMessage{
 				{Type: &fcType, ResponsesToolMessage: &schemas.ResponsesToolMessage{CallID: &callID, Name: &toolName, Arguments: &args}},
 			}},
-			want: toolName + "(" + args + ")",
+			want: toolListPreviewPlaceholder,
 		},
 		{
 			name: "responses function call output",
@@ -209,7 +332,7 @@ func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
 				{Type: &fcType, ResponsesToolMessage: &schemas.ResponsesToolMessage{CallID: &callID, Name: &toolName, Arguments: &args}},
 				{Type: &fcoType, ResponsesToolMessage: &schemas.ResponsesToolMessage{CallID: &callID, Output: &schemas.ResponsesToolMessageOutputStruct{ResponsesToolCallOutputStr: &output}}},
 			}},
-			want: output,
+			want: toolListPreviewPlaceholder,
 		},
 		{
 			name: "chat assistant custom call",
@@ -219,14 +342,14 @@ func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
 					{Type: schemas.Ptr("custom"), Custom: &schemas.ChatAssistantMessageToolCallCustom{Name: schemas.Ptr("code_exec"), Input: "print(1)"}},
 				}}},
 			}},
-			want: "code_exec(print(1))",
+			want: toolListPreviewPlaceholder,
 		},
 		{
 			name: "responses custom tool call",
 			log: &Log{ResponsesInputHistoryParsed: []schemas.ResponsesMessage{
 				{Type: &ctcType, ResponsesToolMessage: &schemas.ResponsesToolMessage{CallID: &callID, Name: schemas.Ptr("code_exec"), ResponsesCustomToolCall: &schemas.ResponsesCustomToolCall{Input: "print(1)"}}},
 			}},
-			want: "code_exec(print(1))",
+			want: toolListPreviewPlaceholder,
 		},
 		{
 			name: "responses custom tool call output",
@@ -234,7 +357,7 @@ func TestBuildInputContentSummary_ToolLoopFallback(t *testing.T) {
 				{Type: &ctcType, ResponsesToolMessage: &schemas.ResponsesToolMessage{CallID: &callID, Name: schemas.Ptr("code_exec"), ResponsesCustomToolCall: &schemas.ResponsesCustomToolCall{Input: "print(1)"}}},
 				{Type: &ctcoType, ResponsesToolMessage: &schemas.ResponsesToolMessage{CallID: &callID, Output: &schemas.ResponsesToolMessageOutputStruct{ResponsesToolCallOutputStr: &output}}},
 			}},
-			want: output,
+			want: toolListPreviewPlaceholder,
 		},
 	}
 	for _, tc := range cases {
@@ -671,6 +794,22 @@ func TestPayloadFieldNames(t *testing.T) {
 	// Verify it's a copy.
 	fields[0] = "modified"
 	assert.NotEqual(t, "modified", payloadFields[0])
+}
+
+func TestMergePayloadFromJSON_RebuildsDualColumns(t *testing.T) {
+	entry := newContentSummarySplitFixture()
+	require.NoError(t, entry.SerializeFields())
+	payload := ExtractPayload(entry)
+	data, err := MarshalPayload(payload)
+	require.NoError(t, err)
+	ClearPayload(entry)
+	entry.ContentSummary = ""
+	entry.ListPreview = ""
+	require.NoError(t, MergePayloadFromJSON(entry, data))
+	for _, marker := range []string{"split-first-alpha", "split-second-beta", "split-resp-gamma", "split-resp-delta", "split-answer-epsilon"} {
+		assert.Contains(t, entry.ContentSummary, marker)
+	}
+	assert.Equal(t, "split-answer-epsilon", entry.ListPreview)
 }
 
 func strPtr(s string) *string {

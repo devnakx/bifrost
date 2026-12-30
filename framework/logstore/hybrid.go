@@ -24,8 +24,9 @@ import (
 const (
 	defaultUploadWorkers   = 10
 	defaultUploadQueueSize = 5000
-	// MaxContentSummaryBytes caps the content_summary column, on write and in
-	// the list query; a summary that long may have been cut mid-message.
+	maxListPreviewChars    = 128
+	// MaxContentSummaryBytes is the length a stored summary is assumed to have
+	// been cut at; a summary that long may end mid-message.
 	MaxContentSummaryBytes     = 2048
 	defaultMaxUploadQueueBytes = 1 << 30 // 1 GiB
 	// has_object flips are batched when the inner store implements
@@ -1440,39 +1441,29 @@ func prepareDBEntry(dbEntry *Log, excluded map[string]struct{}) {
 	}
 
 	// Hidden entries keep no request/response content in the DB row: no summary,
-	// last-user-message preview, or exclusion-list carve-outs. Pricing metadata is
-	// not content and remains in the log store. The error stays too, cut down
-	// to its message, type, code, status and provider/model (see
-	// sanitizeHiddenErrorDetails), so a failed request still says why it
-	// failed; reads never hydrate hidden rows, so this copy is the only one the
-	// UI sees. Guardrail debug, plugin logs and routing logs stay cleared: they
-	// can carry matched prompt text.
+	// list preview, or exclusion-list carve-outs. Pricing metadata is not
+	// content and remains in the log store. The error stays too, cut down to its
+	// message, type, code, status and provider/model (see
+	// sanitizeHiddenErrorDetails), so a failed request still says why it failed;
+	// reads never hydrate hidden rows, so this copy is the only one the UI sees.
+	// Guardrail debug, plugin logs and routing logs stay cleared: they can carry
+	// matched prompt text.
 	if dbEntry.ContentHidden {
 		errorDetails := sanitizeHiddenErrorDetails(dbEntry.ErrorDetails)
 		ClearPayload(dbEntry)
 		restorePricingMetadata()
 		dbEntry.ErrorDetails = errorDetails
 		dbEntry.ContentSummary = ""
+		dbEntry.ListPreview = ""
 		return
 	}
 
 	restoreParsedInputs(dbEntry)
 	idx := findLastUserMessageIndex(dbEntry.InputHistoryParsed)
 
-	// Content summary: text of the last user message. When there is none, or it
-	// has no text, BuildInputContentSummary falls back to the latest tool result
-	// or tool call, then to non-chat inputs (speech, image, etc.). The reset
-	// matters: SerializeFields already filled ContentSummary with the full-text
-	// search summary, which must not leak into the row.
-	dbEntry.ContentSummary = ""
-	if idx >= 0 {
-		dbEntry.ContentSummary = extractChatMessageText(&dbEntry.InputHistoryParsed[idx])
-	}
-	if dbEntry.ContentSummary == "" {
-		dbEntry.ContentSummary = dbEntry.BuildInputContentSummary()
-	}
-	// Bound content summary to prevent large prompts from bloating the DB row.
-	dbEntry.ContentSummary = truncateTag(dbEntry.ContentSummary, MaxContentSummaryBytes)
+	// content_summary 存全量可搜索文本，不截断；list_preview 存最新一条预览，截断 128 字符。
+	dbEntry.ContentSummary = dbEntry.BuildContentSummary()
+	dbEntry.ListPreview = truncateRunes(dbEntry.BuildInputContentSummary(), maxListPreviewChars)
 
 	// Serialize last user message before ClearPayload zeros everything.
 	// Attachment payloads (base64 images/files/audio, media URLs) are replaced
@@ -1541,8 +1532,8 @@ func restoreParsedInputs(l *Log) {
 // Create writes a lightweight DB row (with payload fields stripped per
 // excludedPayloadFields) and asynchronously offloads the full payload to
 // object storage. The caller's entry is preserved on DB failure by writing to
-// a shallow copy; on success, only ContentSummary is propagated back so the
-// caller can observe what was persisted.
+// a shallow copy; on success, ContentSummary and ListPreview are propagated
+// back so the caller can observe what was persisted.
 // extractUploadPayload returns the payload map to offload for entry. Hidden
 // entries always upload the complete payload: the exclusion list exists to
 // keep fields DB-resident, and hidden rows must not retain content in the DB.
@@ -1643,6 +1634,7 @@ func (h *HybridLogStore) Create(ctx context.Context, entry *Log) error {
 		return err
 	}
 	entry.ContentSummary = dbEntry.ContentSummary
+	entry.ListPreview = dbEntry.ListPreview
 	h.enqueueUpload(entry.ID, entry.Timestamp, payload, tags, &dbEntry, entry)
 	return nil
 }
@@ -1677,6 +1669,7 @@ func (h *HybridLogStore) CreateIfNotExists(ctx context.Context, entry *Log) erro
 		return err
 	}
 	entry.ContentSummary = dbEntry.ContentSummary
+	entry.ListPreview = dbEntry.ListPreview
 	if saved, ignored := existing[entry.ID]; ignored {
 		h.enqueueFillUpload(entry.ID, entry.Timestamp, payload, tags, saved)
 		return nil
@@ -1749,6 +1742,7 @@ func (h *HybridLogStore) BatchCreateIfNotExists(ctx context.Context, entries []*
 
 	for i, entry := range origEntries {
 		entry.ContentSummary = dbEntries[i].ContentSummary
+		entry.ListPreview = dbEntries[i].ListPreview
 	}
 
 	// An id repeated in the batch is inserted once: only its first entry, in
