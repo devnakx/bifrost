@@ -19,7 +19,7 @@ import {
 } from "@/app/workspace/logs/views/metricStrip.utils";
 import { MetricSegment, MetricStripCard, MetricTooltipBody, MetricTooltipRow, MetricTrailing, MetricUnit } from "@/components/metricStrip";
 import type { LatencyHistogramResponse, MCPCostHistogramResponse, MCPHistogramResponse, MCPToolLogStatsResponse } from "@/lib/types/logs";
-import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -116,7 +116,7 @@ export function MCPMetricStrip({ stats, histogram, costHistogram, latencyHistogr
 						</>
 					}
 				>
-					<NumberFlow value={totalExecutions} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={totalExecutions} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				</MetricSegment>
 
 				<MetricSegment

@@ -2547,7 +2547,7 @@
 					"byWeight": "按权重选择目标",
 					"fallbackTiers": "{{total}} 个层级中的 {{count}} 个",
 					"cutoff": "截止 {{ms}} 毫秒",
-					"noCutoff": "无首个令牌截止",
+					"noCutoff": "无首个词元截止",
 					"cutoffMixed": "各模型的截止时间不同",
 					"tierModel": "{{tier}} {{model}}",
 					"tierDetail": "{{tier}}：{{targets}}",

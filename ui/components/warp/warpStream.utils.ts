@@ -1,6 +1,7 @@
 import type { WarpTurn, WarpTurnToolCall } from "@/lib/contexts/warpContext";
 import i18n, { getLocale } from "@/lib/i18n";
 import type { WarpLogIndexStatus, WarpStoredMessage } from "@/lib/types/warp";
+import { formatCompactNumber } from "@/lib/utils/numbers";
 /** SSE frame parsing for Warp, kept out of the hook so it is testable without a DOM or network. */
 
 export type WarpEventType = "start" | "delta" | "tool_call_start" | "tool_call_end" | "question" | "error" | "done";
@@ -668,7 +669,7 @@ export function formatWarpChartValue(unit: WarpChartSpec["unit"], value: number)
 		case "percent":
 			return `${Number(value.toFixed(2))}%`;
 		default:
-			return new Intl.NumberFormat(getLocale(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
+			return formatCompactNumber(value, 1);
 	}
 }
 

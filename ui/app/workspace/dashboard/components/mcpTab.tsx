@@ -1,5 +1,5 @@
 import type { MCPCostHistogramResponse, MCPHistogramResponse, MCPTopToolsResponse } from "@/lib/types/logs";
-import { COMPACT_NUMBER_FORMAT } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { memo, useMemo } from "react";
 import { CHART_COLORS, CHART_HEADER_LEGEND_CLASS } from "../utils/chartUtils";
@@ -73,7 +73,7 @@ function MCPTabImpl({
 				loading={loadingMcpHistogram}
 				testId="chart-mcp-volume"
 				totalLabel={t("labels.total")}
-				total={mcpVolumeTotal !== null ? <NumberFlow value={mcpVolumeTotal} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+				total={mcpVolumeTotal !== null ? <NumberFlow value={mcpVolumeTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 				totalTooltip={mcpVolumeTotal !== null ? mcpVolumeTotal.toLocaleString(getLocale()) : undefined}
 				legend={
 					<div className={CHART_HEADER_LEGEND_CLASS}>
@@ -135,7 +135,7 @@ function MCPTabImpl({
 				loading={loadingMcpTopTools}
 				testId="chart-mcp-top-tools"
 				totalLabel={t("labels.total")}
-				total={mcpTopToolsTotal !== null ? <NumberFlow value={mcpTopToolsTotal} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+				total={mcpTopToolsTotal !== null ? <NumberFlow value={mcpTopToolsTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 				totalTooltip={mcpTopToolsTotal !== null ? mcpTopToolsTotal.toLocaleString(getLocale()) : undefined}
 			>
 				<MCPTopToolsChart data={mcpTopToolsData} />

@@ -3,6 +3,7 @@ import { CappedBarStack } from "@/app/workspace/dashboard/components/charts/barS
 import { CHART_COLORS } from "@/app/workspace/dashboard/utils/chartUtils";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getLocale } from "@/lib/i18n";
+import { getCompactNumberLocale } from "@/lib/utils/numbers";
 import type { HistogramBucket, LogsHistogramResponse, MCPHistogramResponse } from "@/lib/types/logs";
 import { bucketSpan, formatBucketRange, formatBucketTick } from "@/lib/utils/bucketTime";
 import { getUnixRangeForPeriod } from "@/lib/utils/timeRange";
@@ -12,7 +13,7 @@ import { Bar, BarChart, CartesianGrid, ReferenceArea, ResponsiveContainer, Toolt
 const requestFormatters = new Map<string, Intl.NumberFormat>();
 
 function formatRequest(requests: number): string {
-	const locale = getLocale();
+	const locale = getCompactNumberLocale();
 	let formatter = requestFormatters.get(locale);
 	if (!formatter) {
 		formatter = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
@@ -147,7 +148,7 @@ export default function LogsVolumeChartCanvas({
 	endTime,
 	period,
 }: LogsVolumeChartCanvasProps) {
-	const locale = getLocale();
+	const locale = getCompactNumberLocale();
 	// State for drag selection
 	const [refAreaLeft, setRefAreaLeft] = useState<number | null>(null);
 	const [refAreaRight, setRefAreaRight] = useState<number | null>(null);

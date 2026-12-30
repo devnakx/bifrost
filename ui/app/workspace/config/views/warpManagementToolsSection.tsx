@@ -1,7 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { getLocale } from "@/lib/i18n";
+import { formatCompactNumber } from "@/lib/utils/numbers";
 import { WARP_MANAGEMENT_WRITES, type WarpManagementToolSize, type WarpManagementWrite } from "@/lib/types/warp";
 import { Link } from "@tanstack/react-router";
 import { AlertTriangle, Info } from "lucide-react";
@@ -29,8 +29,7 @@ export default function WarpManagementToolsSection({ writes, onChange, sizes, wr
 	const sizeOf = (kind: WarpManagementToolSize["kind"]) => sizes?.find((size) => size.kind === kind);
 	const total = warpManagementTokens(sizes, writes);
 	const loaded = !!sizes && sizes.length > 0;
-	const formatTokens = (tokens: number) =>
-		new Intl.NumberFormat(getLocale(), { notation: "compact", maximumFractionDigits: 0 }).format(tokens);
+	const formatTokens = (tokens: number) => formatCompactNumber(tokens, 0);
 	const sizeLabel = (size: WarpManagementToolSize | undefined) =>
 		size ? t("warp.managementTools.size", { count: size.tools, tokens: formatTokens(size.estimated_tokens) }) : null;
 

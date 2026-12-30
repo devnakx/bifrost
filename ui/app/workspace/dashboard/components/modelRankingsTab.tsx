@@ -7,7 +7,7 @@ import { Tooltip as HoverTooltip, TooltipContent, TooltipTrigger } from "@/compo
 import ProviderIcons, { type ProviderIconType, RenderProviderIcon } from "@/lib/constants/icons";
 import { getProviderLabel } from "@/lib/constants/logs";
 import type { ModelGroupBy, ModelHistogramResponse, ModelRankingEntry, ModelRankingsResponse } from "@/lib/types/logs";
-import { COMPACT_NUMBER_FORMAT, formatCompactNumber as formatNumber } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, formatCompactNumber as formatNumber, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -277,7 +277,7 @@ function TopModelsChart({
 			autoHeight
 			controls={controls}
 			totalLabel={t("labels.total")}
-			total={grandTotal !== null ? <NumberFlow value={grandTotal} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+			total={grandTotal !== null ? <NumberFlow value={grandTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 			totalTooltip={grandTotal !== null ? grandTotal.toLocaleString(getLocale()) : undefined}
 		>
 			<div style={{ height: 200, marginBottom: 6 }}>

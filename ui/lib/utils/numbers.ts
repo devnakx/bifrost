@@ -5,9 +5,14 @@ export const COMPACT_NUMBER_FORMAT = {
 	maximumFractionDigits: 2,
 } as const;
 
+export function getCompactNumberLocale(): string {
+	const locale = getLocale();
+	return locale === "zh-CN" || locale === "zh-TW" ? "en-US" : locale;
+}
+
 export function formatCompactNumber(value: number, maximumFractionDigits = 2): string {
 	if (!Number.isFinite(value)) return "0";
-	return new Intl.NumberFormat(getLocale(), {
+	return new Intl.NumberFormat(getCompactNumberLocale(), {
 		...COMPACT_NUMBER_FORMAT,
 		maximumFractionDigits,
 	}).format(value);

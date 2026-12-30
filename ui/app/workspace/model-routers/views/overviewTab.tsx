@@ -19,7 +19,7 @@ import {
 } from "@/lib/types/modelRouters";
 import { normalizeFallback, summarizeTargetsTTFT } from "@/lib/utils/routing";
 import { getScopeLabel } from "@/lib/utils/labels";
-import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { Info } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
@@ -429,7 +429,7 @@ export function OverviewTab({ router, traffic, trafficState, trafficFilter, onNa
 					}
 					testId="model-router-metric-requests"
 				>
-					<NumberFlow value={requests} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={requests} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				</MetricSegment>
 				<MetricSegment
 					title={t("metrics.cost")}

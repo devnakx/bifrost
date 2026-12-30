@@ -650,7 +650,7 @@
 			},
 			"rate_limited": {
 				"summary": "你已触发速率限制。",
-				"cause": "你的账户在限额周期内发送的请求数或令牌数超过速率限制，因此治理拒绝了 Warp 的模型调用。Warp 发起的模型调用计入你的用量，因此会共用相同的限额。",
+				"cause": "你的账户在限额周期内发送的请求数或词元数超过速率限制，因此治理拒绝了 Warp 的模型调用。Warp 发起的模型调用计入你的用量，因此会共用相同的限额。",
 				"suggestions": [
 					"稍等片刻后重试。",
 					"如果问题持续发生，请管理员提高限额。",
@@ -680,7 +680,7 @@
 			"weekOf": "{{date}} 当周"
 		},
 		"usage": {
-			"tokens_other": "{{formattedCount}} 个令牌"
+			"tokens_other": "{{formattedCount}} 个词元"
 		}
 	},
 	"rssSources": {

@@ -20,7 +20,7 @@ import {
 import { MetricSegment, MetricStripCard, MetricTooltipBody, MetricTooltipRow, MetricTrailing, MetricUnit } from "@/components/metricStrip";
 import type { LatencyHistogramResponse } from "@/lib/types/logs";
 import type { RelayHistogramResponse, RelayLogStatsResponse } from "@/lib/types/relays";
-import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -109,7 +109,7 @@ export function RelayMetricStrip({ stats, histogram, latencyHistogram, loading, 
 						</>
 					}
 				>
-					<NumberFlow value={totalRequests} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={totalRequests} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				</MetricSegment>
 
 				<MetricSegment

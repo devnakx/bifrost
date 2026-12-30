@@ -9,7 +9,7 @@ import type {
 	ThroughputHistogramResponse,
 	TokenHistogramResponse,
 } from "@/lib/types/logs";
-import { COMPACT_NUMBER_FORMAT } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { type ReactNode, memo, useMemo } from "react";
 import {
@@ -304,7 +304,7 @@ function OverviewTabImpl({
 					loading={loadingHistogram}
 					testId="chart-log-volume"
 					totalLabel={t("labels.total")}
-					total={volumeTotal !== null ? <NumberFlow value={volumeTotal} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+					total={volumeTotal !== null ? <NumberFlow value={volumeTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 					totalTooltip={volumeTotal !== null ? volumeTotal.toLocaleString(getLocale()) : undefined}
 					legend={
 						<div className={CHART_HEADER_LEGEND_CLASS}>
@@ -335,7 +335,7 @@ function OverviewTabImpl({
 					loading={loadingTokens}
 					testId="chart-token-usage"
 					totalLabel={t("labels.total")}
-					total={tokenTotal !== null ? <NumberFlow value={tokenTotal} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+					total={tokenTotal !== null ? <NumberFlow value={tokenTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 					totalTooltip={tokenTotal !== null ? tokenTotal.toLocaleString(getLocale()) : undefined}
 					legend={
 						<div className={CHART_HEADER_LEGEND_CLASS}>
@@ -374,7 +374,7 @@ function OverviewTabImpl({
 					loading={loadingModels}
 					testId="chart-model-usage"
 					totalLabel={t("labels.total")}
-					total={modelUsageTotal !== null ? <NumberFlow value={modelUsageTotal} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+					total={modelUsageTotal !== null ? <NumberFlow value={modelUsageTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 					totalTooltip={modelUsageTotal !== null ? modelUsageTotal.toLocaleString(getLocale()) : undefined}
 					legend={
 						<div className={CHART_HEADER_LEGEND_CLASS}>

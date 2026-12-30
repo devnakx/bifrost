@@ -2,7 +2,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { DimensionRankingEntry, DimensionRankingsResponse } from "@/lib/types/logs";
-import { COMPACT_NUMBER_FORMAT, formatCompactNumber as formatNumber } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, formatCompactNumber as formatNumber, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -98,9 +98,9 @@ function TopDimensionChart({
 			}
 			total={
 				actualTotal !== null ? (
-					<NumberFlow value={actualTotal} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={actualTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				) : grandTotal !== null ? (
-					<NumberFlow value={grandTotal} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={grandTotal} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				) : undefined
 			}
 			totalTooltip={
@@ -119,7 +119,7 @@ function TopDimensionChart({
 				)
 			}
 			secondaryTotalLabel={t("dashboard.rankings.attributedRequests")}
-			secondaryTotal={actualTotal !== null ? <NumberFlow value={attributedTotal ?? 0} format={COMPACT_NUMBER_FORMAT} /> : undefined}
+			secondaryTotal={actualTotal !== null ? <NumberFlow value={attributedTotal ?? 0} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} /> : undefined}
 			secondaryTotalTooltip={
 				actualTotal === null ? undefined : (
 					<div className="space-y-1">

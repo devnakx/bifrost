@@ -4,7 +4,7 @@ import { MetricSegment, MetricStripCard, MetricTooltipBody, MetricTooltipRow, Me
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { CostHistogramResponse, LatencyHistogramResponse, LogsHistogramResponse, LogStatsResponse } from "@/lib/types/logs";
 import { cn } from "@/lib/utils";
-import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, formatCurrencyNumber, getCompactNumberLocale } from "@/lib/utils/numbers";
 import NumberFlow from "@number-flow/react";
 import { useMemo, useState } from "react";
 import type { TFunction } from "i18next";
@@ -379,7 +379,7 @@ export function MetricStrip({ stats, requestHistogram, latencyHistogram, costHis
 						</>
 					}
 				>
-					<NumberFlow value={totalRequests} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={totalRequests} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				</MetricSegment>
 
 				<MetricSegment
@@ -475,16 +475,16 @@ export function MetricStrip({ stats, requestHistogram, latencyHistogram, costHis
 								}
 							/>
 							<MetricTrailing testId="logs-metric-trailing" className={muted}>
-								<NumberFlow value={promptTokens} format={FOOTER_NUMBER_FORMAT} />
+								<NumberFlow value={promptTokens} locales={getCompactNumberLocale()} format={FOOTER_NUMBER_FORMAT} />
 								{/* No spaces around the slash: it reads the same in mono figures and
 								    keeps both halves of the split visible one breakpoint lower. */}
 								{"/"}
-								<NumberFlow value={completionTokens} format={FOOTER_NUMBER_FORMAT} />
+								<NumberFlow value={completionTokens} locales={getCompactNumberLocale()} format={FOOTER_NUMBER_FORMAT} />
 							</MetricTrailing>
 						</>
 					}
 				>
-					<NumberFlow value={stats?.total_tokens ?? 0} format={COMPACT_NUMBER_FORMAT} />
+					<NumberFlow value={stats?.total_tokens ?? 0} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />
 				</MetricSegment>
 
 				<MetricSegment

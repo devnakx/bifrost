@@ -16,7 +16,7 @@ import {
 } from "@/lib/store/apis/agentLogsApi";
 import type { AgentLogFilters, AgentLogSummary, AgentPagination } from "@/lib/types/agentLogs";
 import { dateUtils } from "@/lib/types/logs";
-import { COMPACT_NUMBER_FORMAT } from "@/lib/utils/numbers";
+import { COMPACT_NUMBER_FORMAT, getCompactNumberLocale } from "@/lib/utils/numbers";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import NumberFlow from "@number-flow/react";
 import { useLocation } from "@tanstack/react-router";
@@ -254,7 +254,7 @@ export default function AgentLogsPage() {
 		() => [
 			{
 				title: t("agentLogs.page.operations"),
-				value: <NumberFlow value={statsData?.total_entries ?? 0} format={COMPACT_NUMBER_FORMAT} />,
+				value: <NumberFlow value={statsData?.total_entries ?? 0} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />,
 				icon: <Hash className="size-4" />,
 			},
 			{
@@ -266,7 +266,7 @@ export default function AgentLogsPage() {
 			},
 			{
 				title: t("agentLogs.page.failedOperations"),
-				value: <NumberFlow value={statsData?.error_count ?? 0} format={COMPACT_NUMBER_FORMAT} />,
+				value: <NumberFlow value={statsData?.error_count ?? 0} locales={getCompactNumberLocale()} format={COMPACT_NUMBER_FORMAT} />,
 				icon: <XCircle className="size-4" />,
 			},
 			{

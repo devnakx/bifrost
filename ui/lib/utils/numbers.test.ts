@@ -110,7 +110,7 @@ describe("locale-aware number formatting", () => {
 		await changeLocale("en");
 	});
 
-	async function useLocale(locale: "de" | "ja") {
+	async function useLocale(locale: "de" | "ja" | "zh-CN" | "zh-TW") {
 		i18n.addResourceBundle(locale, "common", await loadCatalog(locale, "common"));
 		await changeLocale(locale);
 	}
@@ -118,6 +118,19 @@ describe("locale-aware number formatting", () => {
 	test("compact numbers follow the active language", async () => {
 		await useLocale("ja");
 		expect(formatCompactNumber(1500000)).toBe("150万");
+	});
+
+	test("compact numbers use English K/M units in Simplified Chinese", async () => {
+		await useLocale("zh-CN");
+		expect(formatCompactNumber(2891)).toBe("2.89K");
+		expect(formatCompactNumber(135500)).toBe("135.5K");
+		expect(formatCompactNumber(1500000)).toBe("1.5M");
+	});
+
+	test("compact numbers use English K/M units in Traditional Chinese", async () => {
+		await useLocale("zh-TW");
+		expect(formatCompactNumber(135500)).toBe("135.5K");
+		expect(formatCompactNumber(1500000)).toBe("1.5M");
 	});
 
 	test("currency follows the active language, including amounts below one cent", async () => {
