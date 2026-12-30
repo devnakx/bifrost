@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -49,6 +50,11 @@ type LoggingHandler struct {
 	// (every page load fires this) into one DB roundtrip.
 	filterDataCache    *filterDataCache
 	mcpFilterDataCache *filterDataCache
+
+	// logsCountCache memoizes COUNT for /api/logs list queries. Polling pages
+	// hit the same filters repeatedly; a short TTL collapses the duplicate COUNT
+	// into one DB roundtrip per window per caller.
+	logsCountCache *filterDataCache
 
 	// sidekiqRunner runs the background cost-recalculation job; sidekiqStore reads
 	// job rows for status/dedup. Both are nil until SetSidekiqBackend wires them,
@@ -148,11 +154,17 @@ const sessionLogPageLimit = 500
 // dropdowns promptly without hiding results beyond the matview refresh cadence.
 const filterDataCacheTTL = 30 * time.Second
 
-// logsFilterDataTable and mcpLogsFilterDataTable name the live-store tables the
-// two filter-data caches keep their responses in; one logging handler per process.
+// logsCountCacheTTL is shorter than filterDataCacheTTL: list counts go stale
+// faster than filter dropdowns and polling pages expect fresh totals promptly.
+const logsCountCacheTTL = 12 * time.Second
+
+// logsFilterDataTable, mcpLogsFilterDataTable and logsCountDataTable name the
+// live-store tables the filter-data and log-count caches keep their responses
+// in; one logging handler per process.
 const (
 	logsFilterDataTable    = "logs_filter_data"
 	mcpLogsFilterDataTable = "mcp_logs_filter_data"
+	logsCountDataTable     = "logs_count_data"
 )
 
 const filterDataFanOutLimit = 4
@@ -370,7 +382,7 @@ func dimSet(dims []string) map[string]struct{} {
 // key sync.Mutex so that on cache miss only one request hits the DB and the
 // rest wait for it.
 type filterDataCache struct {
-	// payloads holds each key's response for filterDataCacheTTL; the live store
+	// payloads holds each key's response for the cache's TTL; the live store
 	// sweeps expired ones, so a key nobody asks for again does not stay.
 	payloads *livestore.Table[string, map[string]interface{}]
 	// builds holds the single-flight lock of each key being read or built: a
@@ -396,8 +408,15 @@ type filterDataCacheEntry struct {
 // live-store table named name, labeled with the user and role each was built for
 // (see filterDataLabels).
 func newFilterDataCache(live *livestore.Store, name string) (*filterDataCache, error) {
+	return newFilterDataCacheWithTTL(live, name, filterDataCacheTTL)
+}
+
+// newFilterDataCacheWithTTL creates a filter-data cache whose entries expire
+// after ttl, labeled with the user and role each was built for (see
+// filterDataLabels).
+func newFilterDataCacheWithTTL(live *livestore.Store, name string, ttl time.Duration) (*filterDataCache, error) {
 	// caller-keyed: logs filter data
-	payloads, err := live.NewTable[string, map[string]interface{}](context.Background(), name, livestore.WithTTL(filterDataCacheTTL), livestore.WithLabels(filterDataLabels))
+	payloads, err := live.NewTable[string, map[string]interface{}](context.Background(), name, livestore.WithTTL(ttl), livestore.WithLabels(filterDataLabels))
 	if err != nil {
 		return nil, err
 	}
@@ -443,6 +462,57 @@ func (c *filterDataCache) release(entry *filterDataCacheEntry) {
 		delete(c.builds, entry.key)
 	}
 	c.mu.Unlock()
+}
+
+// purge drops every cached response, used when the underlying rows change
+// under the cache. A handler built without a cache keeps nothing to drop.
+func (c *filterDataCache) purge() {
+	if c == nil || c.payloads == nil {
+		return
+	}
+	c.payloads.Flush()
+}
+
+// buildLogsCountCacheKey builds a deterministic cache key for /api/logs COUNT
+// queries using sorted copies of slice/map fields and MarshalSorted.
+// Time-window identity uses rawPeriod when set, otherwise rawStartTime/rawEndTime.
+func buildLogsCountCacheKey(filters *logstore.SearchFilters, rawPeriod, rawStartTime, rawEndTime, identity string) string {
+	norm := *filters
+	norm.StartTime, norm.EndTime = nil, nil
+	v := reflect.ValueOf(&norm).Elem()
+	for i := range v.NumField() {
+		f := v.Field(i)
+		switch val := f.Interface().(type) {
+		case []string:
+			if len(val) > 1 {
+				cp := slices.Clone(val)
+				slices.Sort(cp)
+				f.Set(reflect.ValueOf(cp))
+			}
+		case []int:
+			if len(val) > 1 {
+				cp := slices.Clone(val)
+				slices.Sort(cp)
+				f.Set(reflect.ValueOf(cp))
+			}
+		case logstore.MetadataFilterMap:
+			if len(val) > 0 {
+				cp := make(logstore.MetadataFilterMap, len(val))
+				for k, vs := range val {
+					sv := slices.Clone(vs)
+					slices.Sort(sv)
+					cp[k] = sv
+				}
+				f.Set(reflect.ValueOf(cp))
+			}
+		}
+	}
+	encoded, _ := schemas.MarshalSorted(norm)
+	var startPart, endPart string
+	if rawPeriod == "" {
+		startPart, endPart = rawStartTime, rawEndTime
+	}
+	return fmt.Sprintf("who=%s|p=%s|s=%s|e=%s|f=%s", identity, rawPeriod, startPart, endPart, string(encoded))
 }
 
 // parseParentRequestIDFilter reads the parent request ID filter from the request.
@@ -515,6 +585,10 @@ func NewLoggingHandler(logManager logging.LogManager, redactedKeysResolver Redac
 	if err != nil {
 		return nil, err
 	}
+	logsCount, err := newFilterDataCacheWithTTL(config.LiveStore, logsCountDataTable, logsCountCacheTTL)
+	if err != nil {
+		return nil, err
+	}
 	return &LoggingHandler{
 		logManager:               logManager,
 		redactedKeysResolver:     redactedKeysResolver,
@@ -522,6 +596,7 @@ func NewLoggingHandler(logManager logging.LogManager, redactedKeysResolver Redac
 		config:                   config,
 		filterDataCache:          filterData,
 		mcpFilterDataCache:       mcpFilterData,
+		logsCountCache:           logsCount,
 	}, nil
 }
 
@@ -872,10 +947,14 @@ func (h *LoggingHandler) getLogSessionSummaryByID(ctx *fasthttp.RequestCtx) {
 
 // getLogs handles GET /api/logs - Get logs with filtering, search, and pagination via query parameters
 func (h *LoggingHandler) getLogs(ctx *fasthttp.RequestCtx) {
+	// 捕获时间窗原始语义用于缓存 key：period 非空时用 period 原始字符串
+	// period 为空时才用显式 start_time/end_time 原始字符串
+	rawPeriod := string(ctx.QueryArgs().Peek("period"))
+	rawStartTimeStr := string(ctx.QueryArgs().Peek("start_time"))
+	rawEndTimeStr := string(ctx.QueryArgs().Peek("end_time"))
 	// Parse query parameters into filters
 	filters := &logstore.SearchFilters{}
 	pagination := &logstore.PaginationOptions{}
-
 	// Extract filters from query parameters
 	if providers := string(ctx.QueryArgs().Peek("providers")); providers != "" {
 		filters.Providers = parseCommaSeparated(providers)
@@ -1059,13 +1138,44 @@ func (h *LoggingHandler) getLogs(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	result, err := h.logManager.Search(ctx, filters, pagination)
-	if err != nil {
-		logger.Error("failed to search logs: %v", err)
-		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Search failed: %v", err))
-		return
+	var result *logstore.SearchResult
+	var err error
+	// content_search 非空直通不查不存缓存；手工构造未接计数缓存的 handler 同样直通
+	if filters.ContentSearch != "" || h.logsCountCache == nil {
+		result, err = h.logManager.Search(ctx, filters, pagination)
+		if err != nil {
+			logger.Error("failed to search logs: %v", err)
+			SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Search failed: %v", err))
+			return
+		}
+	} else {
+		cacheKey := buildLogsCountCacheKey(filters, rawPeriod, rawStartTimeStr, rawEndTimeStr, filterDataCacheIdentity(ctx))
+		entry, cached, hit := h.logsCountCache.load(cacheKey)
+		if hit {
+			// 命中：跳过 COUNT，用缓存值覆盖 TotalCount 与 TotalRequests
+			pagination.SkipCount = true
+			result, err = h.logManager.Search(ctx, filters, pagination)
+			if err != nil {
+				logger.Error("failed to search logs: %v", err)
+				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Search failed: %v", err))
+				return
+			}
+			if cachedCount, ok := cached["count"].(int64); ok {
+				result.Pagination.TotalCount = cachedCount
+				result.Stats.TotalRequests = cachedCount
+			}
+		} else {
+			// 未命中：正常 Search，成功后写入缓存；失败路径必须 release
+			result, err = h.logManager.Search(ctx, filters, pagination)
+			if err != nil {
+				h.logsCountCache.release(entry)
+				logger.Error("failed to search logs: %v", err)
+				SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Search failed: %v", err))
+				return
+			}
+			h.logsCountCache.store(entry, map[string]interface{}{"count": result.Pagination.TotalCount})
+		}
 	}
-
 	selectedKeyIDs := make(map[string]struct{})
 	virtualKeyIDs := make(map[string]struct{})
 	for _, log := range result.Logs {
@@ -3188,6 +3298,8 @@ func (h *LoggingHandler) deleteLogs(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	lib.RecordAuditChange(ctx, "logs.deleted", "logs", "logs", "Logs", auditDeletedIDs(req.IDs), nil)
+
+	h.logsCountCache.purge()
 
 	SendJSON(ctx, map[string]interface{}{
 		"message": "Logs deleted successfully",

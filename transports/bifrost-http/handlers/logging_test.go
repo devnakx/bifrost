@@ -650,7 +650,7 @@ func (m *topicFilterLogManager) GetStats(_ context.Context, filters *logstore.Se
 // checks the topic filter reaches the store from both.
 func TestLogsRoutesCarryTheTopicFilter(t *testing.T) {
 	mgr := &topicFilterLogManager{}
-	h := &LoggingHandler{logManager: mgr, redactedKeysResolver: noRedactedKeys{}, config: libtest.WithSettings(t, &lib.Config{}, libtest.Settings{Client: &configstore.ClientConfig{}})}
+	h := withFilterDataCaches(t, &LoggingHandler{logManager: mgr, redactedKeysResolver: noRedactedKeys{}, config: libtest.WithSettings(t, &lib.Config{}, libtest.Settings{Client: &configstore.ClientConfig{}})})
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.QueryArgs().Set("topic_ids", "topic-a,topic-b")
@@ -2868,6 +2868,16 @@ func withFilterDataCaches(t testing.TB, h *LoggingHandler) *LoggingHandler {
 	h.filterDataCache, err = newFilterDataCache(live, logsFilterDataTable)
 	require.NoError(t, err)
 	h.mcpFilterDataCache, err = newFilterDataCache(live, mcpLogsFilterDataTable)
+	require.NoError(t, err)
+	h.logsCountCache, err = newFilterDataCacheWithTTL(live, logsCountDataTable, logsCountCacheTTL)
+	require.NoError(t, err)
+	return h
+}
+
+// newTestLoggingHandler builds a logging handler over a new live store closed when the test ends.
+func newTestLoggingHandler(t testing.TB, logManager loggingplugin.LogManager, redactedKeysResolver RedactedKeysResolver) *LoggingHandler {
+	t.Helper()
+	h, err := NewLoggingHandler(logManager, redactedKeysResolver, nil, loggingTestConfig(t))
 	require.NoError(t, err)
 	return h
 }
