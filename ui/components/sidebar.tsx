@@ -37,8 +37,6 @@ import { Badge } from "./ui/badge";
 import { PromoCardStack } from "./ui/promoCardStack";
 import { mergeExpandedItems } from "./ui/sidebar.utils";
 
-// Cookie name for dismissing production setup card
-const PRODUCTION_SETUP_DISMISSED_COOKIE = "bifrost_production_setup_dismissed";
 // Closing the "setup checklist incomplete" promo card only snoozes that card
 // for a day — separate from the widget's own hidden/snoozed cookies, so it
 // doesn't affect whether the floating widget itself reappears on next nav.
@@ -418,13 +416,7 @@ export default function AppSidebar() {
 	const [searchQuery, setSearchQuery] = useState("");
 	const [focusedIndex, setFocusedIndex] = useState(-1);
 	const searchInputRef = useRef<HTMLInputElement>(null);
-	const [cookies, setCookie, removeCookie] = useCookies([
-		PRODUCTION_SETUP_DISMISSED_COOKIE,
-		HIDDEN_UNTIL_NAV_COOKIE,
-		REMIND_LATER_COOKIE,
-		ONBOARDING_CARD_DISMISSED_COOKIE,
-	]);
-	const isProductionSetupDismissed = !!cookies[PRODUCTION_SETUP_DISMISSED_COOKIE];
+	const [cookies, setCookie, removeCookie] = useCookies([HIDDEN_UNTIL_NAV_COOKIE, REMIND_LATER_COOKIE, ONBOARDING_CARD_DISMISSED_COOKIE]);
 	const isOnboardingCardDismissed = !!cookies[ONBOARDING_CARD_DISMISSED_COOKIE];
 	const { data: latestRelease } = useGetLatestReleaseQuery(undefined, {
 		skip: IS_ENTERPRISE || !idleReady, // Defer public release check until idle (OSS only)
@@ -757,31 +749,6 @@ export default function AppSidebar() {
 				dismissible: true,
 			});
 		}
-		// Only show after mounted to ensure cookie is properly hydrated and avoid flash
-		if (!IS_ENTERPRISE && mounted && !isProductionSetupDismissed) {
-			cards.push({
-				id: "production-setup",
-				title: t("promo.productionSetup.title"),
-				description: (
-					<>
-						{t("promo.productionSetup.body")}
-						<br />
-						<br />
-						{t("promo.productionSetup.bookPrefix")}{" "}
-						<a
-							href="https://calendly.com/maximai/bifrost-demo?utm_source=bfd_sdbr"
-							target="_blank"
-							className="text-primary font-medium underline"
-							rel="noopener noreferrer"
-						>
-							{t("promo.productionSetup.here")}
-						</a>
-						.
-					</>
-				),
-				dismissible: true,
-			});
-		}
 		return cards;
 	}, [
 		setupRequired,
@@ -789,8 +756,6 @@ export default function AppSidebar() {
 		showNewReleaseBanner,
 		latestRelease,
 		newReleaseImage,
-		isProductionSetupDismissed,
-		mounted,
 		showOnboardingResumeCard,
 		onboardingSteps.length,
 		onboardingDoneCount,
@@ -800,14 +765,6 @@ export default function AppSidebar() {
 
 	const handlePromoDismiss = useCallback(
 		(cardId: string) => {
-			if (cardId === "production-setup") {
-				const expiryDate = new Date();
-				expiryDate.setDate(expiryDate.getDate() + 7);
-				setCookie(PRODUCTION_SETUP_DISMISSED_COOKIE, "true", {
-					path: "/",
-					expires: expiryDate,
-				});
-			}
 			if (cardId === "onboarding-incomplete") {
 				// If the widget itself is snoozed via "Remind me later", align the
 				// card's dismissal to that same date — otherwise the card would
