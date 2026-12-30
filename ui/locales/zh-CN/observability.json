@@ -178,6 +178,8 @@
 		"delete": "删除",
 		"audioFile": "音频文件",
 		"imageFile": "图片文件",
+		"previewReasoning": "推理中...",
+		"previewToolCall": "调用工具中...",
 		"largePayloadTitle": "大负载 - 已直接流式传输至提供商",
 		"largePayloadRequestResponse": "大负载请求与响应",
 		"largePayloadRequest": "大负载请求",

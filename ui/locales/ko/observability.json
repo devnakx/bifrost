@@ -178,6 +178,8 @@
 		"delete": "삭제",
 		"audioFile": "오디오 파일",
 		"imageFile": "이미지 파일",
+		"previewReasoning": "추론 중...",
+		"previewToolCall": "도구 호출 중...",
 		"largePayloadTitle": "대용량 페이로드 - 공급자에게 직접 스트리밍됨",
 		"largePayloadRequestResponse": "대용량 페이로드 요청 및 응답",
 		"largePayloadRequest": "대용량 페이로드 요청",

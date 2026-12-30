@@ -178,6 +178,8 @@
 		"delete": "削除",
 		"audioFile": "オーディオファイル",
 		"imageFile": "画像ファイル",
+		"previewReasoning": "推論中...",
+		"previewToolCall": "ツールを呼び出し中...",
 		"largePayloadTitle": "大きなペイロード - プロバイダーに直接ストリーミング",
 		"largePayloadRequestResponse": "大容量ペイロードのリクエストとレスポンス",
 		"largePayloadRequest": "大きなペイロードのリクエスト",

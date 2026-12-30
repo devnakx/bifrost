@@ -183,6 +183,8 @@
 		"delete": "Suprímase",
 		"audioFile": "Archivo de audio",
 		"imageFile": "Archivo de la imagen",
+		"previewReasoning": "Razonando...",
+		"previewToolCall": "Llamando a la herramienta...",
 		"largePayloadTitle": "Gran carga útil - streamed directamente al proveedor",
 		"largePayloadRequestResponse": "Gran solicitud de carga útil \" respuesta",
 		"largePayloadRequest": "Gran solicitud de carga útil",

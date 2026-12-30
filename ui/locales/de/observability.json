@@ -183,6 +183,8 @@
 		"delete": "Löschen",
 		"audioFile": "Audiodatei",
 		"imageFile": "Bilddatei",
+		"previewReasoning": "Denkt nach...",
+		"previewToolCall": "Tool wird aufgerufen...",
 		"largePayloadTitle": "Große Payload – direkt an Anbieter gestreamt",
 		"largePayloadRequestResponse": "Große Payload-Anfrage & -Antwort",
 		"largePayloadRequest": "Große Payload-Anfrage",

@@ -838,6 +838,7 @@ export interface LogEntry {
 	input_history: ChatMessage[];
 	responses_input_history: ResponsesMessage[];
 	content_summary?: string;
+	list_preview?: string;
 	output_message?: ChatMessage;
 	responses_output?: ResponsesMessage[];
 	// Each entry is either a bare EmbeddingContent or an item carrying its own params.

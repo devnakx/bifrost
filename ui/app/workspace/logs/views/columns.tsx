@@ -148,40 +148,79 @@ function getMessageFromContent(content?: ChatMessageContent): string {
 	return lastTextContentBlock;
 }
 
-// The helpers below mirror BuildInputContentSummary in
-// framework/logstore/payload.go. Hybrid list rows arrive without history and
-// show its stored content_summary; full rows compute the preview here. Both
-// must use the same precedence: last user text, then the latest tool result or
-// tool call. Keep the two in sync.
+// Chat：本次请求的 assistant 文本输出
+function getChatOutputText(log?: LogEntry): string {
+	if (!log?.output_message) return "";
+	return getMessageFromContent(log.output_message.content);
+}
 
-function getLastUserChatText(history: ChatMessage[]): string {
+// Chat：倒序找输入历史里最后一条 user/assistant 消息文本
+function getLastHumanChatInputText(log?: LogEntry): string {
+	const history = log?.input_history;
+	if (!history) return "";
 	for (let i = history.length - 1; i >= 0; i--) {
-		if (history[i]?.role === "user") {
-			// Like findLastUserMessageIndex, only the last user message counts.
-			return getMessageFromContent(history[i].content);
-		}
+		const msg = history[i];
+		if (msg?.role !== "user" && msg?.role !== "assistant") continue;
+		const text = getMessageFromContent(msg.content);
+		if (text) return text;
 	}
 	return "";
 }
 
-function getLastChatToolSummary(history: ChatMessage[]): string {
-	for (let i = history.length - 1; i >= 0; i--) {
-		const message = history[i];
-		if (message?.role === "tool") {
-			const text = getMessageFromContent(message.content);
-			if (text) {
-				return text;
-			}
-			continue;
-		}
-		if (message?.role === "assistant") {
-			const calls = formatToolCalls(message.tool_calls);
-			if (calls) {
-				return calls;
-			}
+// The helpers below mirror BuildInputContentSummary in
+// framework/logstore/payload.go. Hybrid list rows arrive with the stored
+// list_preview; full rows compute the preview here, so both must use the same
+// precedence: latest user/assistant text, then the tool placeholder when the
+// history holds a tool result or tool call. Keep the two in sync.
+
+// 预览里 reasoning 存在时统一占位，不泄漏真实推理摘要
+// 与 framework/logstore/payload.go 写入 list_preview 的原文一致，渲染时再按界面语言翻译
+const reasoningPreviewPlaceholder = "Reasoning..."; // i18n-ignore stored sentinel, translated by localizePreviewPlaceholder
+
+// agent 工具循环没有可读文本时统一占位，不泄漏工具结果与参数
+const toolPreviewPlaceholder = "Calling Tool..."; // i18n-ignore stored sentinel, translated by localizePreviewPlaceholder
+
+// 预览占位按界面语言翻译，其余文本原样返回
+function localizePreviewPlaceholder(text: string): string {
+	if (text === reasoningPreviewPlaceholder) {
+		return i18n.t("logs.previewReasoning", { ns: "observability" });
+	}
+	if (text === toolPreviewPlaceholder) {
+		return i18n.t("logs.previewToolCall", { ns: "observability" });
+	}
+	return text;
+}
+
+// 判断 Chat 消息是否携带推理（文本非空，或 reasoning_details 有条目即视为存在，覆盖加密-only 无文本的情况）
+function hasChatReasoningField(msg?: ChatMessage): boolean {
+	if (!msg) return false;
+	if (typeof msg.reasoning === "string" && msg.reasoning.trim()) return true;
+	if (Array.isArray(msg.reasoning_details) && msg.reasoning_details.length > 0) return true;
+	return false;
+}
+
+// Chat：当前轮是否存在推理，优先输出消息，再倒序查输入历史
+function getHasChatReasoning(log?: LogEntry): boolean {
+	if (log?.output_message) {
+		if (hasChatReasoningField(log.output_message)) return true;
+	}
+	const history = log?.input_history;
+	if (history) {
+		for (let i = history.length - 1; i >= 0; i--) {
+			if (hasChatReasoningField(history[i])) return true;
 		}
 	}
-	return "";
+	return false;
+}
+
+// Chat：历史里是否有内容的工具结果或带名称的 assistant 工具调用
+function hasChatToolActivity(history: ChatMessage[]): boolean {
+	return history.some((message) => {
+		if (message?.role === "tool") {
+			return !!getMessageFromContent(message.content);
+		}
+		return message?.role === "assistant" && (message.tool_calls || []).some((toolCall) => !!toolCall?.function?.name);
+	});
 }
 
 // Returns string content, or the last non-empty text block.
@@ -198,35 +237,27 @@ function getLastResponsesText(content?: string | ResponsesMessageContentBlock[])
 	return lastText;
 }
 
-function getLastUserResponsesText(history: ResponsesMessage[]): string {
+function getLastHumanResponsesText(history: ResponsesMessage[]): string {
 	for (let i = history.length - 1; i >= 0; i--) {
-		if (history[i]?.role === "user") {
-			const text = getLastResponsesText(history[i].content);
-			if (text) {
-				return text;
-			}
+		const role = history[i]?.role;
+		if (role !== "user" && role !== "assistant") continue;
+		const text = getLastResponsesText(history[i].content);
+		if (text) {
+			return text;
 		}
 	}
 	return "";
 }
 
-function getLastResponsesToolSummary(history: ResponsesMessage[]): string {
-	for (let i = history.length - 1; i >= 0; i--) {
-		const message = history[i];
+// Responses：历史里是否有内容的 function_call_output 或带名称的 function_call
+function hasResponsesToolActivity(history: ResponsesMessage[]): boolean {
+	return history.some((message) => {
 		if (message?.type === "function_call_output") {
 			const output = Array.isArray(message.output) || typeof message.output === "string" ? message.output : undefined;
-			const text = getLastResponsesText(output);
-			if (text) {
-				return text;
-			}
-		} else if (message?.type === "function_call") {
-			const call = formatToolCall(message.name, message.arguments);
-			if (call) {
-				return call;
-			}
+			return !!getLastResponsesText(output);
 		}
-	}
-	return "";
+		return message?.type === "function_call" && !!message.name;
+	});
 }
 
 export function getRealtimeTurnMessages(log?: LogEntry): {
@@ -253,7 +284,11 @@ export function getRealtimeTurnMessages(log?: LogEntry): {
 	};
 }
 
-export function getMessage(log?: LogEntry) {
+export function getMessage(log?: LogEntry): string {
+	return localizePreviewPlaceholder(getRawMessage(log));
+}
+
+function getRawMessage(log?: LogEntry): string {
 	if (log?.object === "list_models") {
 		return i18n.t("labels.nA", { ns: "observability" });
 	}
@@ -276,25 +311,44 @@ export function getMessage(log?: LogEntry) {
 		}
 		return "";
 	}
-	if (log?.input_history && log.input_history.length > 0) {
-		const history = log.input_history;
-		// The latest message's own text is only a last resort, for histories the
-		// stored summary leaves blank (no user text and no tool activity).
-		return (
-			getLastUserChatText(history) ||
-			getLastChatToolSummary(history) ||
-			getMessageFromContent(history[history.length - 1]?.content) ||
-			log.content_summary ||
-			""
-		);
+	// 列表行优先使用截断预览，缺失或为空时回退全量摘要，不依赖 responses_* 大字段
+	const preview = log?.list_preview?.trim();
+	if (preview) {
+		return preview;
+	}
+	const summary = log?.content_summary?.trim();
+	if (summary) {
+		return summary;
+	}
+	// Chat 列表预览：output_message 仍在 postgres 投影中保留，缺 summary 时回退
+	const chatHistory = log?.input_history;
+	if (chatHistory && chatHistory.length > 0) {
+		const outputText = getChatOutputText(log);
+		if (outputText) {
+			return outputText;
+		}
+		if (getHasChatReasoning(log)) {
+			return reasoningPreviewPlaceholder;
+		}
+		const fallbackText = getLastHumanChatInputText(log);
+		if (fallbackText) {
+			return fallbackText;
+		}
+		// 无 user/assistant 文本的 agent 循环：统一返回工具执行占位
+		if (hasChatToolActivity(chatHistory)) {
+			return toolPreviewPlaceholder;
+		}
 	} else if (log?.responses_input_history && log.responses_input_history.length > 0) {
-		const history = log.responses_input_history;
-		const summary = getLastUserResponsesText(history) || getLastResponsesToolSummary(history);
-		if (summary) {
-			return summary;
+		const responsesHistory = log.responses_input_history;
+		const responsesText = getLastHumanResponsesText(responsesHistory);
+		if (responsesText) {
+			return responsesText;
+		}
+		if (hasResponsesToolActivity(responsesHistory)) {
+			return toolPreviewPlaceholder;
 		}
 		// Last resort, as for chat: the latest item's own text or screenshot.
-		const lastMessage = history[history.length - 1];
+		const lastMessage = responsesHistory[responsesHistory.length - 1];
 		const lastText = getLastResponsesText(lastMessage?.content);
 		if (lastText) {
 			return lastText;
@@ -305,6 +359,14 @@ export function getMessage(log?: LogEntry) {
 		}
 		return log.content_summary || "";
 	} else if (log?.output_message) {
+		if (getChatOutputText(log)) {
+			return getChatOutputText(log);
+		}
+		if (getHasChatReasoning(log)) {
+			return reasoningPreviewPlaceholder;
+		}
+	}
+	if (log?.output_message) {
 		return getMessageFromContent(log.output_message.content);
 	} else if (log?.speech_input) {
 		return log.speech_input.input;
@@ -312,10 +374,15 @@ export function getMessage(log?: LogEntry) {
 		return i18n.t("logs.audioFile", { ns: "observability" });
 	} else if (log?.image_generation_input?.prompt) {
 		return log.image_generation_input.prompt;
+	} else if (log?.image_edit_input?.prompt) {
+		return log.image_edit_input.prompt;
 	}
 	const obj = log?.object as string | undefined;
 	if (obj === "image_edit" || obj === "image_edit_stream" || obj === "image_variation") {
 		return i18n.t("logs.imageFile", { ns: "observability" });
+	}
+	if (log?.list_preview) {
+		return log.list_preview;
 	}
 	if (log?.content_summary) {
 		return log.content_summary;

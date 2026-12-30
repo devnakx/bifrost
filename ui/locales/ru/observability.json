@@ -193,6 +193,8 @@
 		"delete": "Удалить",
 		"audioFile": "Аудиофайл",
 		"imageFile": "Файл изображения",
+		"previewReasoning": "Рассуждение...",
+		"previewToolCall": "Вызов инструмента...",
 		"largePayloadTitle": "Большая полезная нагрузка — передана напрямую провайдеру",
 		"largePayloadRequestResponse": "Большая полезная нагрузка: запрос и ответ",
 		"largePayloadRequest": "Большая полезная нагрузка: запрос",

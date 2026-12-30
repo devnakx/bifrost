@@ -161,6 +161,8 @@
 		"delete": "Supprimer",
 		"audioFile": "Fichier audio",
 		"imageFile": "Fichier image",
+		"previewReasoning": "Raisonnement en cours...",
+		"previewToolCall": "Appel de l'outil...",
 		"largePayloadTitle": "Charge utile volumineuse - transmise en continu directement au fournisseur",
 		"largePayloadRequestResponse": "Requête et réponse avec charge utile volumineuse",
 		"largePayloadRequest": "Requête avec charge utile volumineuse",
