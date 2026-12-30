@@ -425,7 +425,7 @@ func (provider *OpenAIProvider) ResponsesRetrieveStream(ctx *schemas.BifrostCont
 			}
 			schemas.AddStreamParse(ctx, time.Since(parseStart))
 			if err != nil {
-				provider.logger.Warn("Failed to parse stream response: %v", err)
+				logStreamParseFailure(provider.logger, ctx.Err(), err)
 				continue
 			}
 
